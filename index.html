@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ninja Twins — Dusk Run</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #0d0d14; }
+  canvas { display: block; }
+  #ui { position: fixed; inset: 0; pointer-events: none; font-family: "Segoe UI", system-ui, sans-serif; color: #f2ede4; }
+  .hud-top-left { position: absolute; top: 16px; left: 20px; font-size: 20px; letter-spacing: 1px; text-shadow: 0 2px 6px rgba(0,0,0,.6); }
+  .hud-top-right { position: absolute; top: 16px; right: 20px; text-align: right; font-size: 15px; letter-spacing: 1px; line-height: 1.55; text-shadow: 0 2px 6px rgba(0,0,0,.6); }
+  #twinTag { position: absolute; bottom: 18px; left: 20px; font-size: 17px; letter-spacing: 2px; font-weight: 600; text-shadow: 0 2px 6px rgba(0,0,0,.7); }
+  #hint { position: absolute; bottom: 16px; right: 20px; font-size: 12.5px; opacity: .75; text-align: right; line-height: 1.6; text-shadow: 0 2px 6px rgba(0,0,0,.7); }
+  #flash { position: absolute; inset: 0; background: #a3232b; opacity: 0; transition: opacity .45s ease-out; }
+  .overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: rgba(10,10,18,.55); backdrop-filter: blur(3px); }
+  .overlay h1 { font-size: 46px; margin: 0 0 6px; letter-spacing: 6px; }
+  .overlay h2 { font-size: 17px; font-weight: 400; margin: 0 0 26px; letter-spacing: 3px; opacity: .85; }
+  .overlay .stats { font-size: 19px; line-height: 2; letter-spacing: 1px; margin-bottom: 26px; }
+  .overlay .press { font-size: 15px; letter-spacing: 2px; animation: pulse 1.6s ease-in-out infinite; }
+  .overlay .controls { font-size: 14px; line-height: 1.9; opacity: .85; margin-bottom: 30px; }
+  .controls b { display: inline-block; min-width: 150px; }
+  @keyframes pulse { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
+  .hidden { display: none !important; }
+  #aoName { color: #7db4ff; } #akaName { color: #ff8a7d; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="flash"></div>
+  <div class="hud-top-left" id="timer">0:00.0</div>
+  <div class="hud-top-right">
+    <div id="scrolls">SCROLLS 0 / 14</div>
+    <div id="wispHud">WISPS 0 / 6</div>
+    <div id="duskHud">DUSK 0%</div>
+  </div>
+  <div id="twinTag"><span id="aoName">AO</span> ◄ IN CONTROL</div>
+  <div id="hint">WASD move · SPACE jump ×2 · SHIFT/J dash-slash<br>TAB/Q swap twin · R restart</div>
+
+  <div class="overlay" id="start">
+    <h1>NINJA TWINS</h1>
+    <h2>D U S K &nbsp; R U N</h2>
+    <div class="controls">
+      <div><b>WASD / Arrows</b> run</div>
+      <div><b>SPACE</b> jump · double jump</div>
+      <div><b>SHIFT or J</b> dash-slash</div>
+      <div><b>TAB or Q</b> swap twin</div>
+      <div><b>R</b> restart</div>
+    </div>
+    <div class="press">PRESS ENTER TO BEGIN</div>
+  </div>
+
+  <div class="overlay hidden" id="win">
+    <h1>DUSK FALLS</h1>
+    <h2>THE TWINS REACH THE TORII</h2>
+    <div class="stats" id="winStats"></div>
+    <div class="press">PRESS R TO RUN AGAIN</div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const G = 32, RUN = 8, JUMP_V = 12.5, DJUMP_V = 11;
+const DASH_SPEED = 20, DASH_T = 0.18, DASH_CD = 0.9;
+const COYOTE = 0.12, BUFFER = 0.12;
+const TOTAL_SCROLLS = 14, TOTAL_WISPS = 6;
+
+let AC = null;
+function audioCtx() {
+  if (AC) return AC;
+  try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; }
+  return AC;
+}
+function blip(freq, dur, type, slide, vol) {
+  const ac = audioCtx(); if (!ac) return;
+  try {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type || 'square';
+    o.frequency.setValueAtTime(freq, ac.currentTime);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), ac.currentTime + dur);
+    g.gain.setValueAtTime(vol || 0.13, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dur);
+    o.connect(g); g.connect(ac.destination);
+    o.start(); o.stop(ac.currentTime + dur);
+  } catch (e) {}
+}
+const sfx = {
+  jump() { blip(300, 0.16, 'square', 420); },
+  double() { blip(430, 0.18, 'square', 480); },
+  dash() { blip(190, 0.2, 'sawtooth', -130, 0.16); },
+  scroll() { blip(660, 0.11, 'sine', 220); setTimeout(() => blip(920, 0.14, 'sine', 180), 85); },
+  swap() { blip(520, 0.09, 'triangle', -150); setTimeout(() => blip(370, 0.11, 'triangle', 130), 70); },
+  lantern() { blip(392, 0.3, 'sine', 90, 0.12); },
+  death() { blip(170, 0.4, 'sawtooth', -120, 0.18); },
+  win() { [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => blip(f, 0.26, 'triangle', 0, 0.16), i * 140)); }
+};
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xdcecf8, 30, 150);
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 500);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const hemi = new THREE.HemisphereLight(0xbfd9ff, 0x8a7f6a, 0.9);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff2d8, 1.05);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -26; sun.shadow.camera.right = 26;
+sun.shadow.camera.top = 26; sun.shadow.camera.bottom = -26;
+sun.shadow.camera.far = 120;
+scene.add(sun); scene.add(sun.target);
+
+const DAY = { top: new THREE.Color(0x7ec8ff), bot: new THREE.Color(0xeaf2ff), fog: new THREE.Color(0xdcecf8), sun: new THREE.Color(0xfff2d8), sunI: 1.05, hemiS: new THREE.Color(0xbfd9ff), hemiG: new THREE.Color(0x8a7f6a), hemiI: 0.9, sunY: 60 };
+const DUSK = { top: new THREE.Color(0x1b1440), bot: new THREE.Color(0xd4562b), fog: new THREE.Color(0x5a3a5e), sun: new THREE.Color(0xff5a2a), sunI: 0.5, hemiS: new THREE.Color(0x5a4a8a), hemiG: new THREE.Color(0x3a2a3a), hemiI: 0.55, sunY: 4 };
+
+const skyMat = new THREE.ShaderMaterial({
+  uniforms: { top: { value: DAY.top.clone() }, bot: { value: DAY.bot.clone() } },
+  vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: 'uniform vec3 top; uniform vec3 bot; varying vec3 vP; void main(){ float h = clamp(normalize(vP).y * 0.5 + 0.5, 0.0, 1.0); gl_FragColor = vec4(mix(bot, top, pow(h, 0.75)), 1.0); }',
+  side: THREE.BackSide, depthWrite: false, fog: false
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(240, 24, 16), skyMat));
+
+const sunMesh = new THREE.Mesh(new THREE.CircleGeometry(11, 40), new THREE.MeshBasicMaterial({ color: 0xfff2d8, fog: false }));
+sunMesh.position.set(38, DAY.sunY, -185);
+scene.add(sunMesh);
+
+const skyline = new THREE.Group();
+const skylineMat = new THREE.MeshToonMaterial({ color: 0x3a4152 });
+const skylineMat2 = new THREE.MeshToonMaterial({ color: 0x2c3140 });
+for (let i = 0; i < 26; i++) {
+  const layer = i % 3;
+  const w = 6 + Math.random() * 10, h = 8 + Math.random() * (10 + layer * 14);
+  const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), layer === 0 ? skylineMat : skylineMat2);
+  b.position.set(-120 + Math.random() * 240, h / 2 - 6, -150 - layer * 45 - Math.random() * 30);
+  skyline.add(b);
+}
+scene.add(skyline);
+
+const OUTLINE_MAT = new THREE.MeshBasicMaterial({ color: 0x101018, side: THREE.BackSide });
+function toon(c) { return new THREE.MeshToonMaterial({ color: c }); }
+function outline(mesh, s) {
+  const o = new THREE.Mesh(mesh.geometry, OUTLINE_MAT);
+  o.scale.setScalar(s || 1.07);
+  mesh.add(o);
+  return mesh;
+}
+function limb(w, h, d, mat, jx, jy, jz) {
+  const g = new THREE.Group();
+  g.position.set(jx, jy, jz);
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.y = -h / 2;
+  m.castShadow = true;
+  outline(m);
+  g.add(m);
+  return g;
+}
+
+function buildTwin(cfg) {
+  const suit = toon(cfg.suit), accent = toon(cfg.accent), skin = toon(0xf1c69b), dark = toon(0x23252d), metal = toon(0xb9c2cf);
+  const root = new THREE.Group(), rig = new THREE.Group();
+  root.add(rig);
+  root.scale.setScalar(0.92);
+
+  const hips = outline(new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.26), dark));
+  hips.position.y = 0.98; rig.add(hips);
+  const torso = outline(new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.28), suit));
+  torso.position.y = 1.36; torso.castShadow = true; rig.add(torso);
+  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.08, 0.3), accent);
+  belt.position.y = 1.12; rig.add(belt);
+  const head = outline(new THREE.Mesh(new THREE.SphereGeometry(0.175, 20, 14), skin), 1.09);
+  head.position.y = 1.78; head.castShadow = true; rig.add(head);
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.09, 0.38), accent);
+  band.position.y = 1.86; rig.add(band);
+
+  const tails = [];
+  for (const dx of [-0.06, 0.06]) {
+    const t = limb(0.055, 0.34, 0.055, accent, dx, 1.84, 0.2);
+    t.rotation.x = 0.5;
+    rig.add(t); tails.push(t);
+  }
+  let ponytail = null;
+  if (cfg.ponytail) {
+    ponytail = limb(0.11, 0.55, 0.11, dark, 0, 1.9, 0.22);
+    ponytail.rotation.x = 0.55;
+    rig.add(ponytail);
+  }
+
+  const armL = limb(0.13, 0.52, 0.13, suit, -0.3, 1.58, 0);
+  const armR = limb(0.13, 0.52, 0.13, suit, 0.3, 1.58, 0);
+  const legL = limb(0.17, 0.9, 0.17, dark, -0.11, 0.94, 0);
+  const legR = limb(0.17, 0.9, 0.17, dark, 0.11, 0.94, 0);
+  rig.add(armL, armR, legL, legR);
+
+  for (const s of [1, -1]) {
+    const k = new THREE.Group();
+    k.position.set(s * 0.27, 1.05, 0);
+    const blade = outline(new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.62, 0.02), metal));
+    blade.position.y = 0.36;
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.16, 0.05), accent);
+    handle.position.y = -0.05;
+    k.add(blade, handle);
+    k.rotation.z = s * -0.5;
+    k.rotation.x = 0.25;
+    rig.add(k);
+  }
+  scene.add(root);
+  return { root, rig, head, torso, armL, armR, legL, legR, tails, ponytail, cfg, phase: Math.random() * 6 };
+}
+
+function makeTwinState(pos, cfg) {
+  const model = buildTwin(cfg);
+  return {
+    model, pos: pos.clone(), vel: new THREE.Vector3(),
+    onGround: false, standingOn: null, jumps: 0, coyote: 0, buffer: 0,
+    dashing: 0, dashCd: 0, dashDir: new THREE.Vector3(0, 0, -1),
+    invuln: 0, facingY: 0, speedH: 0, backToBack: false
+  };
+}
+const twins = [
+  makeTwinState(new THREE.Vector3(0, 1.0, 4), { suit: 0x3d6fc0, accent: 0x7db4ff, ponytail: true }),
+  makeTwinState(new THREE.Vector3(1.4, 1.0, 4.6), { suit: 0xc04239, accent: 0xff8a7d, ponytail: false })
+];
+let active = 0;
+
+const platformMat = toon(0x5b6472), pillarMat = toon(0x4a5060), bonusMat = toon(0x6a5a50);
+const platforms = [];
+function addPlatform(x, y, z, w, h, d, move, mat) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat || platformMat);
+  m.position.set(x, y - h / 2, z);
+  m.castShadow = true; m.receiveShadow = true;
+  outline(m, 1.03);
+  scene.add(m);
+  const p = { mesh: m, x, y, z, w, h, d, move, lastX: x, lastZ: z };
+  platforms.push(p);
+  return p;
+}
+[
+  [0, 0, 2, 12, 1, 12], [0, 0, -10, 4, 1, 5], [0, 0.6, -17, 4, 1, 4],
+  [2.6, 1.3, -24, 3.6, 1, 3.6], [-1.5, 2.0, -31, 3.6, 1, 3.6], [0, 2.6, -39, 5, 1, 5],
+  [4.5, 2.6, -47, 3.2, 0.8, 3.2, { axis: 'x', amp: 3.5, speed: 1.3, phase: 0 }],
+  [0, 3.0, -55, 2.4, 7, 2.4], [-3.6, 3.0, -61, 2.4, 7, 2.4], [-7.2, 3.0, -67, 2.4, 7, 2.4],
+  [-7.2, 2.6, -76, 3.6, 0.8, 3.6, { axis: 'z', amp: 3.2, speed: 1.6, phase: 1.5 }],
+  [-7.2, 2.2, -85, 4.5, 1, 4.5], [-4.5, 1.6, -92, 4, 1, 4], [-1.5, 1.0, -99, 4, 1, 4],
+  [0, 0.5, -107, 4, 1, 4], [1.5, 0.0, -114, 4, 1, 4], [0, 0, -122, 10, 1, 8], [0, 0, -134, 16, 1, 18]
+].forEach(a => addPlatform(a[0], a[1], a[2], a[3], a[4], a[5], a[6]));
+addPlatform(8, 1.8, -33, 3, 0.8, 3, null, bonusMat);
+addPlatform(-12, 2.0, -90, 3, 0.8, 3, null, bonusMat);
+
+const scrollGeo = new THREE.OctahedronGeometry(0.32);
+const scrollMat = new THREE.MeshToonMaterial({ color: 0xe8b23a, emissive: 0x6a4a08 });
+const scrollData = [
+  [0, 1.4, -10], [0, 2.2, -17], [2.6, 3.0, -24], [8, 3.4, -33], [0, 4.2, -39],
+  [4.5, 4.0, -47], [0, 4.6, -55], [-7.2, 4.6, -67], [-7.2, 4.0, -76], [-12, 3.6, -90],
+  [-4.5, 3.0, -92], [0, 2.4, -107], [1.5, 1.6, -114], [0, 2.2, -128]
+].map(a => {
+  const m = new THREE.Mesh(scrollGeo, scrollMat);
+  m.position.set(a[0], a[1], a[2]);
+  outline(m, 1.1);
+  m.castShadow = true;
+  scene.add(m);
+  return { mesh: m, base: new THREE.Vector3(a[0], a[1], a[2]), got: false };
+});
+
+const wispMat = new THREE.MeshToonMaterial({ color: 0x14141c });
+function makeWisp(a) {
+  const g = new THREE.Group();
+  const body = outline(new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10), wispMat), 1.12);
+  const s1 = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), wispMat); s1.position.set(0.4, 0.25, 0.1);
+  const s2 = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 6), wispMat); s2.position.set(-0.35, -0.2, -0.1);
+  g.add(body, s1, s2);
+  g.position.set(a[0], a[1], a[2]);
+  scene.add(g);
+  return { mesh: g, base: new THREE.Vector3(a[0], a[1], a[2]), ax: a[3], ay: a[4], sx: a[5], alive: true, ph: Math.random() * 6 };
+}
+const wisps = [
+  [0, 1.2, -13.5, 2, 0.3, 1.2],
+  [2.6, 2.6, -27.5, 1.8, 0.4, 1.4],
+  [2.5, 3.6, -47, 2.5, 0.9, 1.1],
+  [-5.4, 3.8, -64, 1.2, 0.3, 1.5],
+  [-7.2, 3.2, -81, 2, 0.4, 1.3],
+  [0, 1.4, -118, 2.5, 0.3, 1.1]
+].map(makeWisp);
+let wispsKilled = 0;
+
+const lanterns = [];
+function makeLantern(x, y, z) {
+  const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.3, 0.14), toon(0x23252d));
+  post.position.set(x, y + 1.15, z);
+  outline(post);
+  post.castShadow = true;
+  const lampMat = new THREE.MeshToonMaterial({ color: 0x6f6a60, emissive: 0x000000 });
+  const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.5, 0.38), lampMat);
+  lamp.position.set(x, y + 2.55, z);
+  outline(lamp);
+  scene.add(post, lamp);
+  return { pos: new THREE.Vector3(x, y, z), lamp, lampMat, light: null, lit: false };
+}
+[[0, 2.6, -39], [-7.2, 3.0, -67], [-1.5, 1.0, -99], [-4, 0, -136]].forEach(a => lanterns.push(makeLantern(a[0], a[1], a[2])));
+let checkpoint = new THREE.Vector3(0, 0.1, 4);
+
+const torii = new THREE.Group();
+{
+  const red = toon(0xc0392b);
+  for (const s of [1, -1]) {
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 6, 12), red);
+    p.position.set(s * 3.2, 3, -140);
+    outline(p, 1.06);
+    p.castShadow = true;
+    torii.add(p);
+  }
+  const beam1 = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.5, 0.7), red);
+  beam1.position.set(0, 5.9, -140); beam1.rotation.z = 0.02;
+  outline(beam1);
+  const beam2 = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.4, 0.6), red);
+  beam2.position.set(0, 4.7, -140);
+  outline(beam2);
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.28, 0.9), toon(0x23252d));
+  cap.position.set(0, 6.25, -140);
+  torii.add(beam1, beam2, cap);
+}
+scene.add(torii);
+
+const keys = {};
+let state = 'title', elapsed = 0, collected = 0, deaths = 0, swapCd = 0, timeAlive = 0;
+let camLook = new THREE.Vector3(0, 1, 0);
+
+const $ = id => document.getElementById(id);
+function flash() {
+  const f = $('flash');
+  f.style.transition = 'none'; f.style.opacity = '0.55';
+  requestAnimationFrame(() => { f.style.transition = 'opacity .45s ease-out'; f.style.opacity = '0'; });
+}
+
+function applyDusk(t) {
+  skyMat.uniforms.top.value.copy(DAY.top).lerp(DUSK.top, t);
+  skyMat.uniforms.bot.value.copy(DAY.bot).lerp(DUSK.bot, t);
+  scene.fog.color.copy(DAY.fog).lerp(DUSK.fog, t);
+  sun.color.copy(DAY.sun).lerp(DUSK.sun, t);
+  sun.intensity = DAY.sunI + (DUSK.sunI - DAY.sunI) * t;
+  hemi.color.copy(DAY.hemiS).lerp(DUSK.hemiS, t);
+  hemi.groundColor.copy(DAY.hemiG).lerp(DUSK.hemiG, t);
+  hemi.intensity = DAY.hemiI + (DUSK.hemiI - DAY.hemiI) * t;
+  sunMesh.position.y = DAY.sunY + (DUSK.sunY - DAY.sunY) * t;
+  sunMesh.material.color.copy(DAY.sun).lerp(DUSK.sun, t);
+  $('duskHud').textContent = 'DUSK ' + Math.round(t * 100) + '%';
+}
+
+function respawn() {
+  deaths++;
+  flash();
+  sfx.death();
+  const tw = twins[active];
+  tw.pos.copy(checkpoint).add(new THREE.Vector3(0, 0.2, 0));
+  tw.vel.set(0, 0, 0);
+  tw.dashing = 0; tw.invuln = 1.4; tw.standingOn = null;
+}
+
+function restart() {
+  twins.forEach((tw, i) => {
+    tw.pos.set(i === 0 ? 0 : 1.4, 1.0, i === 0 ? 4 : 4.6);
+    tw.vel.set(0, 0, 0);
+    tw.dashing = 0; tw.dashCd = 0; tw.invuln = 0; tw.jumps = 0;
+    tw.standingOn = null; tw.onGround = false;
+  });
+  active = 0;
+  scrollData.forEach(s => { s.got = false; s.mesh.visible = true; });
+  wisps.forEach(w => { w.alive = true; w.mesh.visible = true; });
+  lanterns.forEach(l => {
+    l.lit = false;
+    l.lampMat.color.set(0x6f6a60); l.lampMat.emissive.set(0x000000);
+    if (l.light) { scene.remove(l.light); l.light = null; }
+  });
+  checkpoint.set(0, 0.1, 4);
+  collected = 0; deaths = 0; wispsKilled = 0; elapsed = 0;
+  applyDusk(0);
+  state = 'playing';
+  $('win').classList.add('hidden');
+  updateHUD();
+}
+
+function startGame() {
+  state = 'playing';
+  $('start').classList.add('hidden');
+}
+
+function swapTwin() {
+  if (swapCd > 0 || state !== 'playing') return;
+  swapCd = 0.25;
+  active = 1 - active;
+  sfx.swap();
+  const name = active === 0 ? 'AO' : 'AKA';
+  const color = active === 0 ? '#7db4ff' : '#ff8a7d';
+  const tag = $('twinTag');
+  tag.innerHTML = '<span id="' + (active === 0 ? 'aoName' : 'akaName') + '">' + name + '</span> ◄ IN CONTROL';
+  tag.querySelector('span').style.color = color;
+}
+
+function updateHUD() {
+  const m = Math.floor(elapsed / 60), s = (elapsed % 60).toFixed(1).padStart(4, '0');
+  $('timer').textContent = m + ':' + s;
+  $('scrolls').textContent = 'SCROLLS ' + collected + ' / ' + TOTAL_SCROLLS;
+  $('wispHud').textContent = 'WISPS ' + wispsKilled + ' / ' + TOTAL_WISPS;
+}
+
+function onKeyDown(code) {
+  if (code === 'Enter' && state === 'title') startGame();
+  if (code === 'KeyR' && state !== 'title') restart();
+  if (state !== 'playing') return;
+  if (code === 'Space') twins[active].buffer = BUFFER;
+  if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyJ') tryDash(twins[active]);
+  if (code === 'Tab' || code === 'KeyQ') swapTwin();
+}
+addEventListener('keydown', e => {
+  if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(e.code) >= 0) e.preventDefault();
+  if (!keys[e.code]) onKeyDown(e.code);
+  keys[e.code] = true;
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+function tryDash(tw) {
+  if (tw.dashCd > 0 || tw.dashing > 0) return;
+  tw.dashing = DASH_T;
+  tw.dashCd = DASH_CD;
+  const dx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+  const dz = (keys.KeyS || keys.ArrowDown ? 1 : 0) - (keys.KeyW || keys.ArrowUp ? 1 : 0);
+  if (dx || dz) tw.dashDir.set(dx, 0, dz).normalize();
+  sfx.dash();
+}
+
+function stepTwin(tw, dt, isActive) {
+  if (tw.standingOn) {
+    const p = tw.standingOn;
+    tw.pos.x += p.mesh.position.x - p.lastX;
+    tw.pos.z += p.mesh.position.z - p.lastZ;
+  }
+  let dx = 0, dz = 0;
+  if (isActive && state === 'playing') {
+    dx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+    dz = (keys.KeyS || keys.ArrowDown ? 1 : 0) - (keys.KeyW || keys.ArrowUp ? 1 : 0);
+    const len = Math.hypot(dx, dz);
+    if (len > 0) { dx /= len; dz /= len; }
+  }
+  const targetVX = dx * RUN, targetVZ = dz * RUN;
+  if (tw.dashing > 0) {
+    tw.dashing -= dt;
+    tw.vel.x = tw.dashDir.x * DASH_SPEED;
+    tw.vel.z = tw.dashDir.z * DASH_SPEED;
+    tw.vel.y = 0;
+    if (tw.dashing <= 0) { tw.vel.x *= 0.45; tw.vel.z *= 0.45; }
+  } else {
+    const acc = tw.onGround ? 42 : 24;
+    tw.vel.x += (targetVX - tw.vel.x) * Math.min(1, acc * dt / RUN);
+    tw.vel.z += (targetVZ - tw.vel.z) * Math.min(1, acc * dt / RUN);
+    tw.vel.y -= G * dt;
+  }
+
+  tw.buffer -= dt; tw.coyote -= dt; tw.dashCd -= dt; tw.invuln -= dt;
+
+  if (isActive && tw.buffer > 0) {
+    if (tw.onGround || tw.coyote > 0) {
+      tw.vel.y = JUMP_V;
+      tw.jumps = 1; tw.buffer = 0; tw.coyote = 0;
+      tw.onGround = false; tw.standingOn = null;
+      sfx.jump();
+    } else if (tw.jumps < 2) {
+      tw.vel.y = DJUMP_V;
+      tw.jumps = 2; tw.buffer = 0;
+      sfx.double();
+    }
+  }
+
+  const prevBottom = tw.pos.y - 0.85;
+  tw.pos.x += tw.vel.x * dt;
+  tw.pos.z += tw.vel.z * dt;
+  tw.pos.y += tw.vel.y * dt;
+
+  let landed = null;
+  if (tw.vel.y <= 0) {
+    const bottom = tw.pos.y - 0.85;
+    for (const p of platforms) {
+      const hw = p.w / 2 + 0.18, hd = p.d / 2 + 0.18;
+      if (Math.abs(tw.pos.x - p.x) > hw || Math.abs(tw.pos.z - p.z) > hd) continue;
+      if (prevBottom >= p.y - 0.08 && bottom <= p.y) {
+        tw.pos.y = p.y + 0.85;
+        if (!tw.onGround) tw.jumps = 0;
+        tw.vel.y = 0;
+        landed = p;
+        break;
+      }
+    }
+  }
+  const wasGround = tw.onGround;
+  tw.onGround = !!landed;
+  tw.standingOn = landed || null;
+  if (wasGround && !landed && tw.vel.y <= 0) tw.coyote = COYOTE;
+
+  tw.speedH = Math.hypot(tw.vel.x, tw.vel.z);
+  if (tw.speedH > 0.6) tw.facingY = Math.atan2(-tw.vel.x, -tw.vel.z);
+
+  if (tw.pos.y < -12 && state === 'playing') respawn();
+}
+
+function collideWorld() {
+  for (const tw of twins) {
+    if (tw.invuln > 0) continue;
+    for (const w of wisps) {
+      if (!w.alive) continue;
+      const d = tw.pos.distanceTo(w.mesh.position);
+      if (d < 1.0) {
+        if (tw.dashing > 0) {
+          w.alive = false;
+          w.mesh.visible = false;
+          wispsKilled++;
+          sfx.dash();
+        } else {
+          respawn();
+        }
+      }
+    }
+  }
+  for (const s of scrollData) {
+    if (s.got) continue;
+    for (const tw of twins) {
+      if (tw.pos.distanceTo(s.mesh.position) < 1.15) {
+        s.got = true;
+        s.mesh.visible = false;
+        collected++;
+        applyDusk(collected / TOTAL_SCROLLS);
+        sfx.scroll();
+        break;
+      }
+    }
+  }
+  const act = twins[active];
+  for (const l of lanterns) {
+    if (l.lit) continue;
+    if (Math.abs(act.pos.x - l.pos.x) < 2.2 && Math.abs(act.pos.z - l.pos.z) < 2.2 && Math.abs(act.pos.y - l.pos.y) < 3) {
+      l.lit = true;
+      checkpoint.copy(l.pos).add(new THREE.Vector3(0, 0.15, 0.8));
+      l.lampMat.color.set(0xffd27a);
+      l.lampMat.emissive = new THREE.Color(0xcc7722);
+      l.light = new THREE.PointLight(0xffb060, 1.1, 11);
+      l.light.position.copy(l.lamp.position);
+      scene.add(l.light);
+      sfx.lantern();
+    }
+  }
+  if (state === 'playing' && act.pos.z <= -139 && Math.abs(act.pos.x) < 4.5 && act.pos.y > -1) {
+    state = 'won';
+    sfx.win();
+    const m = Math.floor(elapsed / 60), s = (elapsed % 60).toFixed(1).padStart(4, '0');
+    $('winStats').innerHTML =
+      'TIME — ' + m + ':' + s + '<br>' +
+      'SCROLLS — ' + collected + ' / ' + TOTAL_SCROLLS + '<br>' +
+      'WISPS SLASHED — ' + wispsKilled + ' / ' + TOTAL_WISPS + '<br>' +
+      'DEATHS — ' + deaths + '<br>' +
+      'FINAL DUSK — ' + Math.round(collected / TOTAL_SCROLLS * 100) + '%';
+    $('win').classList.remove('hidden');
+  }
+}
+
+function animTwin(tw, dt, time) {
+  const m = tw.model, st = tw;
+  const k = Math.min(1, 12 * dt);
+  m.root.position.copy(tw.pos);
+  if (tw.backToBack) {
+    m.rig.rotation.x = 0;
+  } else if (tw.dashing > 0) {
+    m.rig.rotation.x += (0.35 - m.rig.rotation.x) * k;
+  } else if (!tw.onGround) {
+    m.rig.rotation.x += (-tw.vel.y * 0.018 - m.rig.rotation.x) * k;
+  } else if (tw.speedH > 0.6) {
+    m.rig.rotation.x += (0.08 - m.rig.rotation.x) * k;
+  } else {
+    m.rig.rotation.x += (0 - m.rig.rotation.x) * k;
+  }
+  if (!tw.backToBack) {
+    let targetY = tw.facingY;
+    let diff = targetY - m.rig.rotation.y;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    m.rig.rotation.y += diff * k;
+  }
+
+  let lL = 0, lR = 0, aL = 0, aR = 0, bob = 0;
+  if (tw.backToBack) {
+    aL = -1.05; aR = -1.05;
+    m.armL.rotation.z = 0.55; m.armR.rotation.z = -0.55;
+  } else if (tw.dashing > 0) {
+    lL = 0.5; lR = -0.55; aL = 0.9; aR = 0.9;
+  } else if (!tw.onGround) {
+    lL = 0.55; lR = -0.35; aL = -2.3; aR = -2.3;
+  } else if (tw.speedH > 0.6) {
+    tw.phase += tw.speedH * dt * 1.9;
+    const sw = Math.sin(tw.phase);
+    lL = sw * 0.72; lR = -sw * 0.72;
+    aL = -sw * 0.5; aR = sw * 0.5;
+    bob = Math.abs(Math.sin(tw.phase)) * 0.05;
+  }
+  m.legL.rotation.x += (lL - m.legL.rotation.x) * k;
+  m.legR.rotation.x += (lR - m.legR.rotation.x) * k;
+  m.armL.rotation.x += (aL - m.armL.rotation.x) * k;
+  m.armR.rotation.x += (aR - m.armR.rotation.x) * k;
+  if (!tw.backToBack) {
+    m.armL.rotation.z += (0.12 - m.armL.rotation.z) * k;
+    m.armR.rotation.z += (-0.12 - m.armR.rotation.z) * k;
+  }
+  m.torso.position.y = 1.36 + bob;
+  m.head.position.y = 1.78 + bob;
+  for (let i = 0; i < m.tails.length; i++) {
+    m.tails[i].rotation.x = 0.5 + Math.sin(time * 2.6 + i * 1.3) * 0.18 + tw.speedH * 0.02;
+    m.tails[i].rotation.z = Math.cos(time * 2.1 + i) * 0.1;
+  }
+  if (m.ponytail) m.ponytail.rotation.x = 0.55 + Math.sin(time * 2.2 + 2) * 0.14 + tw.speedH * 0.025;
+
+  m.root.visible = !(tw.invuln > 0 && Math.floor(time * 12) % 2 === 0);
+}
+
+function updateBackToBack() {
+  const a = twins[0], b = twins[1];
+  const close = a.pos.distanceTo(b.pos) < 1.1;
+  const bothIdle = a.onGround && b.onGround && a.speedH < 0.5 && b.speedH < 0.5 && a.dashing <= 0 && b.dashing <= 0;
+  const stance = close && bothIdle;
+  if (stance && !a.backToBack) {
+    const dir = a.pos.clone().sub(b.pos); dir.y = 0;
+    if (dir.lengthSq() > 0.0001) {
+      dir.normalize();
+      a.model.rig.rotation.y = Math.atan2(-dir.x, -dir.z);
+      b.model.rig.rotation.y = Math.atan2(dir.x, dir.z);
+    }
+  }
+  a.backToBack = stance; b.backToBack = stance;
+}
+
+let lastT = 0, rafPending = false;
+function loop(t) {
+  const dt = Math.min(0.033, (t - lastT) / 1000 || 0.016);
+  lastT = t;
+  timeAlive += dt;
+  swapCd -= dt;
+
+  for (const p of platforms) {
+    p.lastX = p.mesh.position.x;
+    p.lastZ = p.mesh.position.z;
+    if (p.move) {
+      const off = Math.sin(timeAlive * p.move.speed + p.move.phase) * p.move.amp;
+      if (p.move.axis === 'x') p.mesh.position.x = p.x + off;
+      else p.mesh.position.z = p.z + off;
+    }
+  }
+
+  if (state === 'playing') elapsed += dt;
+
+  for (let i = 0; i < twins.length; i++) stepTwin(twins[i], dt, i === active);
+  updateBackToBack();
+  collideWorld();
+
+  for (const s of scrollData) {
+    if (s.got) continue;
+    s.mesh.rotation.y += dt * 2.4;
+    s.mesh.position.y = s.base.y + Math.sin(timeAlive * 2 + s.base.z) * 0.18;
+  }
+  for (const w of wisps) {
+    if (!w.alive) continue;
+    w.mesh.position.x = w.base.x + Math.sin(timeAlive * w.sx + w.ph) * w.ax;
+    w.mesh.position.y = w.base.y + Math.sin(timeAlive * 1.7 + w.ph * 2) * 0.3 + w.ay * 0.5 * Math.sin(timeAlive * 0.9 + w.ph);
+    w.mesh.rotation.y += dt * 1.5;
+  }
+
+  for (let i = 0; i < twins.length; i++) animTwin(twins[i], dt, timeAlive);
+
+  const act = twins[active];
+  const camTarget = new THREE.Vector3(act.pos.x * 0.7, act.pos.y + 3.6, act.pos.z + 9);
+  camera.position.lerp(camTarget, 1 - Math.exp(-5 * dt));
+  camLook.lerp(new THREE.Vector3(act.pos.x * 0.7, act.pos.y + 1.1, act.pos.z - 5), 1 - Math.exp(-6 * dt));
+  camera.lookAt(camLook);
+
+  sun.position.set(act.pos.x + 14, act.pos.y + 26, act.pos.z + 10);
+  sun.target.position.copy(act.pos);
+
+  sunMesh.lookAt(camera.position);
+
+  if (state === 'playing' || state === 'won') updateHUD();
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+
+applyDusk(0);
+updateHUD();
+requestAnimationFrame(loop);
+
+window.NT = {
+  get debug() {
+    return {
+      state, elapsed, collected, deaths, wispsKilled, active,
+      twins: twins.map(t => ({ pos: t.pos.toArray(), onGround: t.onGround, dashing: t.dashing }))
+    };
+  }
+};
+</script>
+</body>
+</html>
