@@ -38,7 +38,7 @@ npx serve .
 ## The course
 
 - ~20 platforms with contrasting top surfaces: static hops, moving platforms (X and Z), a three-pillar sequence, and a long descent.
-- 4 checkpoint lanterns — light one and it becomes your respawn point.
+- 4 checkpoint lanterns — light one (either twin can) and it becomes your respawn point. The respawn point only moves forward: lighting a lantern behind the one you last lit doesn't send you back to it.
 - 6 shadow wisps and the zombie horde — touch either and that twin is sent back to the checkpoint (and you take control of it); dash-slash destroys them.
 - The run ends at a torii gate with a stats screen (time, scrolls, wisps, horde, deaths, final dusk).
 
@@ -47,10 +47,13 @@ npx serve .
 The twin you aren't controlling isn't dead weight any more: it follows you across the course and dash-slashes the zombies and wisps near either of you. It is on by default; **C** (pad R3) turns it off, and **TAB** swaps bodies as before — the twin you leave becomes the ally.
 
 - **Same body, same rules** — the AI drives the ally through the same stick-and-jump controls and physics a player uses. It runs, jumps, double-jumps and dashes with the same limits.
-- **Follows hop by hop** — it plans a route across the platforms (preferring several short hops to one long one), times the two moving platforms, waits out a wisp drifting across its jump, steers clear of zombies when it lands, holds jump for full height, and spends the double jump only when it would otherwise fall short.
-- **Fights** — it slashes the zombie or wisp that is nearest you (then nearest itself), on foot or out of the air, and only along paths that end over ground, so it never slashes itself off a ledge. If something is on top of it while the slash recharges, it steps clear.
-- **No penalty** — a hit or a fall doesn't count as a death for the ally and doesn't send you back: it dissolves and re-forms beside you. It also re-forms if it is left more than ~32 m behind or stalls on one platform. If *you* are sent back to a checkpoint, the ally comes with you.
-- The HUD shows `· AKA ALLY AI` next to the twin in control, and the win screen lists `ALLY KILLS`. (Its kills are included in the wisp and horde totals.)
+- **Follows hop by hop** — it plans a route across the platforms (preferring several short hops to one long one), waits out a wisp drifting across its jump, steers clear of zombies when it lands, holds jump for full height, and spends the double jump only when it would otherwise fall short. While you are mid-jump it already heads for the platform you are about to land on.
+- **Times the moving platforms by playing the hop out first** — before a hop onto or off a mover it simulates the run-up and the jump against where the platform will be, and only goes if that run lands; at the lip it checks once more and backs off if the platform turned.
+- **Keeps up when you sprint** — more than ~4 m behind, it runs up to 40% faster on solid ground (never on a mover, and never in a fight), dashes across level gaps and along big platforms, and dashes in mid-air when a simulated run of the dash and the rest of the hop still lands where it is headed.
+- **Fights** — it slashes the zombie or wisp that is nearest you (then nearest itself), on foot or out of the air, and only along paths that end over ground (or, on a small platform with a zombie right on top of it, close enough to double-jump back), so it never slashes itself off a ledge. Coming down beside a zombie, it slashes before it lands. If the horde closes in while the slash recharges, it steps away from all of them. On a moving platform it dodges instead of fighting.
+- **No penalty** — a hit or a fall doesn't count as a death for the ally and doesn't send you back: it dissolves and re-forms beside you. It also re-forms beside you if it is left more than ~32 m behind, stalls on one platform, or is still waiting on a moving platform or a wisp while you are more than ~14 m ahead. If *you* are sent back to a checkpoint, the ally comes with you.
+- **Lights lanterns** — it lights a lantern it passes, just as you do (see the course notes for how the respawn point moves).
+- The HUD shows `· AKA ALLY AI` next to the twin in control, and the win screen shows the ally's share of each kill total, e.g. `HORDE SLAIN — 11 (10 BY ALLY)`.
 
 ## Physics
 
@@ -69,7 +72,7 @@ Zero assets: a tiny WebAudio synth generates jump, double jump, dash, slash, scr
 
 ## Known draft limitations
 
-- The ally is a follower, not a second player: it won't light lanterns (only the twin you control does), and it can lag a few metres behind when you sprint — most of all when it just misses a moving platform and has to wait a full cycle for the next one.
+- The ally is a follower, not a second player: it goes where you go and never ahead. On a full sprint it still trails by several metres (in the scripted whole-course run, ~8.5 m on average, down from ~12 m). When it just misses a moving platform while you are far ahead, it dissolves and re-forms beside you instead of catching up on foot.
 - No separate attack button — the dash is the slash.
 - No twin-specific abilities yet; the swap is positional.
 - Skyline windows, smoke columns, and the helicopter from the doc are represented only by the dusk system and distant skyline blocks.
@@ -81,7 +84,7 @@ Zero assets: a tiny WebAudio synth generates jump, double jump, dash, slash, scr
 cd tests && npm install && npm test
 ```
 
-`tests/physics.test.js` runs the real game script headlessly (real Three.js r128, stubbed DOM/WebGL) and drives it with real key events and a stubbed gamepad. Its 30 checks cover frame-rate independence (30–240 fps, no slow motion at 20 fps), short hop / buffered jump / dash-jump, neutral dash direction, moving-platform hops, jump and double-jump reach (never below the original build's), the idle-twin death loops, the victory screen, slashed zombies, horde spacing and respawns, the HUD after a restart, the stick dead zone, the ally AI (it follows the leader along all 17 course legs with and without live hazards, fights the start-zone zombies and the horde, re-forms without a death after a fall, switches off with C, survives a body swap, and keeps up with a scripted player running the whole course in real controls), and long random-input soaks (with the ally on) at steady and jittery frame rates. `node physics.test.js --compare old.html` prints an older build's results alongside.
+`tests/physics.test.js` runs the real game script headlessly (real Three.js r128, stubbed DOM/WebGL) and drives it with real key events and a stubbed gamepad. Its 33 checks cover frame-rate independence (30–240 fps, no slow motion at 20 fps), short hop / buffered jump / dash-jump, neutral dash direction, moving-platform hops, jump and double-jump reach (never below the original build's), the idle-twin death loops, the victory screen, slashed zombies, horde spacing and respawns, the HUD after a restart, the stick dead zone, the ally AI (it follows the leader along all 17 course legs with and without live hazards, fights the start-zone zombies and the horde, re-forms without a death after a fall, switches off with C, survives a body swap, keeps up with a scripted player running the whole course in real controls, lights lanterns without moving the respawn point backwards, shows its share of the kills on the win screen, and never passes its catch-up speed to you on a swap), and long random-input soaks (with the ally on) at steady and jittery frame rates. `node physics.test.js --compare old.html` prints an older build's results alongside.
 
 Earlier checks, from the first draft:
 

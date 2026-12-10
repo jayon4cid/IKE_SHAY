@@ -12,6 +12,7 @@
   .hud-top-right { position: absolute; top: 16px; right: 20px; text-align: right; font-size: 15px; letter-spacing: 1px; line-height: 1.55; text-shadow: 0 2px 6px rgba(0,0,0,.6); }
   #twinTag { position: absolute; bottom: 18px; left: 20px; font-size: 17px; letter-spacing: 2px; font-weight: 600; text-shadow: 0 2px 6px rgba(0,0,0,.7); }
   #twinTag .ally { opacity: .8; font-size: 14px; }
+  #winStats .ally { opacity: .7; font-size: 15px; }
   #hint { position: absolute; bottom: 16px; right: 20px; font-size: 12.5px; opacity: .75; text-align: right; line-height: 1.6; text-shadow: 0 2px 6px rgba(0,0,0,.7); }
   #flash { position: absolute; inset: 0; background: #a3232b; opacity: 0; transition: opacity .45s ease-out; }
   .overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: rgba(10,10,18,.55); backdrop-filter: blur(3px); }
@@ -241,8 +242,9 @@ function makeTwinState(pos, cfg) {
     invuln: 0, facingY: 0, speedH: 0, backToBack: false,
     // Controls for this step (from the player, or from the ally brain) and the
     // last platform stood on.
-    ctl: { x: 0, z: 0, hold: false }, lastPlat: null,
-    ai: { down: 0, downT: 1, hop: null, go: false, prevGap: Infinity, aim: { x: 0, z: 0 }, why: '',
+    // boost > 1 lets the ally run faster to catch up (on the ground only).
+    ctl: { x: 0, z: 0, hold: false, boost: 1 }, lastPlat: null,
+    ai: { down: 0, downT: 1, hop: null, go: false, prevGap: Infinity, aim: { x: 0, z: 0 }, why: '', mode: '', goal: null, holdUntil: 0,
           farT: 0, stuckT: 0, stuckOn: null, brakeT: 0 }
   };
 }
@@ -419,16 +421,25 @@ function addZombie(def) {
 // anything you can't. A hit or a fall isn't a death for it: it dissolves and
 // re-forms beside you. TAB still swaps bodies; C (pad R3) turns the ally off.
 const ALLY_ENGAGE = 6;                   // m: picks fights with anything this close to itself
+const ALLY_CATCH = 4;                    // m: further behind than this, it hurries (runs faster, dashes)
 const ALLY_FAR = 32, ALLY_STUCK = 8;     // regroup past this distance (m) or this long stalled (s)
 const ALLY_DOWN_T = 0.6;                 // s to dissolve before re-forming beside you
+const ALLY_WAIT_FAR = 14;                // m: waiting on a mover with you this far ahead, it re-forms by you
 const DASH_REACH = 4.3, DASH_HIT = 4.1;  // m a slash travels (with braking) / may start from
 const HOP_SAFE = 3.6, NAV_REACH = 7.5;   // m: mover gap it jumps at / longest hop it plans
-let allyOn = true, allyKills = 0, allyDowns = 0;
+let allyOn = true, allyKills = 0, allyDowns = 0, allyWisps = 0, allyHorde = 0;
 
 platforms.forEach((p, i) => { p.i = i; });
 
 function onFoot(p, x, z, inset) {
   return Math.abs(x - p.cx) <= p.w / 2 - inset && Math.abs(z - p.cz) <= p.d / 2 - inset;
+}
+// Like clampOn, but for where p's centre will be (cx, cz) rather than where it is.
+function clampAt(p, cx, cz, x, z, inset, out) {
+  const hw = Math.max(0, p.w / 2 - inset), hd = Math.max(0, p.d / 2 - inset);
+  out.x = Math.min(cx + hw, Math.max(cx - hw, x));
+  out.z = Math.min(cz + hd, Math.max(cz - hd, z));
+  return out;
 }
 function insetFor(p, want) { return Math.max(0, Math.min(want, Math.min(p.w, p.d) / 2 - 0.25)); }
 function clampOn(p, x, z, inset, out) {
@@ -460,6 +471,38 @@ function wispPos(w, t, out) {
   out.y = w.base.y + Math.sin(t * 1.7 + w.ph * 2) * 0.3 + w.ay * 0.5 * Math.sin(t * 0.9 + w.ph);
   out.z = w.base.z;
   return out;
+}
+
+// Where a platform's centre will be at absolute game time T (movers are sinusoidal).
+function cxAt(p, T) { return p.move && p.move.axis === 'x' ? p.x + Math.sin(T * p.move.speed + p.move.phase) * p.move.amp : p.x; }
+function czAt(p, T) { return p.move && p.move.axis === 'z' ? p.z + Math.sin(T * p.move.speed + p.move.phase) * p.move.amp : p.z; }
+
+// The platform an airborne twin will come down on if it keeps its heading, or null.
+// Steps stepTwin's own gravity rules (rise, apex float, fall) against where each
+// mover will be by then. A landing point just off an edge still counts (within
+// 1 m): the pilot steers in the air, so this is where it is *headed*.
+function predictLanding(tw) {
+  let y = tw.pos.y - 0.85, vy = tw.vel.y, x = tw.pos.x, z = tw.pos.z, t = 0;
+  const dt = 1 / 30, vx = tw.vel.x + tw.carry.x, vz = tw.vel.z + tw.carry.z;
+  while (t < 2.5) {
+    let g = (vy > 0 && !tw.jumpCut) ? G : FALL_G;
+    if (Math.abs(vy) < APEX_V) g *= APEX_SCALE;
+    const vy2 = Math.max(-TERM_V, vy - g * dt), y2 = y + vy2 * dt;
+    x += vx * dt; z += vz * dt; t += dt;
+    if (vy2 <= 0) {
+      let best = null, bd = 1.0;
+      for (const p of platforms) {
+        if (!(y >= p.y - 0.08 && y2 <= p.y)) continue;
+        const ox = Math.max(0, Math.abs(x - cxAt(p, timeAlive + t)) - p.w / 2 - 0.18);
+        const oz = Math.max(0, Math.abs(z - czAt(p, timeAlive + t)) - p.d / 2 - 0.18);
+        const d = Math.hypot(ox, oz);
+        if (d < bd - 1e-6 || (d <= bd + 1e-6 && best && p.y > best.y)) { bd = d; best = p; }
+      }
+      if (best) return best;
+    }
+    y = y2; vy = vy2;
+  }
+  return null;
 }
 
 // Which platforms can be hopped between (a running double jump covers ~10.9 m).
@@ -515,13 +558,23 @@ function fallTime(tw, y) {
   }
   return -1;
 }
-// Can the twin come down onto platform p from here without another jump?
-function canLand(tw, p) {
+// How far the twin can steer itself sideways in t seconds of air time: its air
+// control closes on RUN at rate 24/RUN, starting from the speed it already has
+// along the way (v0).
+function airReach(v0, t) {
+  const k = 24 / RUN;
+  return RUN * t - (RUN - Math.max(-RUN, Math.min(RUN, v0))) * (1 - Math.exp(-k * t)) / k;
+}
+// Can the twin come down onto platform p from here without another jump? p is
+// judged where it will be when the twin arrives (movers keep moving).
+function canLand(tw, p, T0) {
   const t = fallTime(tw, p.y);
   if (t <= 0) return false;
   const fx = tw.pos.x + tw.carry.x * t, fz = tw.pos.z + tw.carry.z * t;
-  clampOn(p, fx, fz, insetFor(p, 0.35), _b);
-  return Math.hypot(_b.x - fx, _b.z - fz) <= t * RUN * 0.95;
+  clampAt(p, cxAt(p, T0 + t), czAt(p, T0 + t), fx, fz, insetFor(p, 0.35), _b);
+  const dx = _b.x - fx, dz = _b.z - fz, d = Math.hypot(dx, dz);
+  if (d < 1e-3) return true;
+  return d <= airReach((tw.vel.x * dx + tw.vel.z * dz) / d, t) - 0.1;
 }
 function timeToY(tw, y) { return Math.max(0, fallTime(tw, y)); }
 
@@ -560,35 +613,124 @@ function landClear(p, aim) {
 
 // A wisp about to drift through where the ally stands: move to the spot on this
 // platform it will pass farthest from (on a narrow mover, half a step aside).
+// Spots are judged relative to the platform, since on a mover the ally rides
+// along with it.
 function dodgeWisps(tw, here, out) {
+  const T = timeAlive, ox0 = tw.pos.x - here.cx, oz0 = tw.pos.z - here.cz;
   let threat = false;
   for (const w of wisps) {
     if (!w.alive) continue;
     for (let t = 0; t <= 0.6 && !threat; t += 0.1) {
-      wispPos(w, timeAlive + t, _w);
-      if (Math.hypot(_w.x - tw.pos.x, _w.y - tw.pos.y, _w.z - tw.pos.z) < 1.7) threat = true;
+      wispPos(w, T + t, _w);
+      if (Math.hypot(_w.x - cxAt(here, T + t) - ox0, _w.y - tw.pos.y, _w.z - czAt(here, T + t) - oz0) < 1.7) threat = true;
     }
   }
   if (!threat) return false;
   const ins = insetFor(here, 0.4), hw = Math.max(0, here.w / 2 - ins), hd = Math.max(0, here.d / 2 - ins);
-  let best = -1, bx = tw.pos.x, bz = tw.pos.z;
+  let best = -1, bx = ox0, bz = oz0;
   for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) {
-    const x = here.cx - hw + hw * i / 2, z = here.cz - hd + hd * j / 2;
-    const reach = Math.hypot(x - tw.pos.x, z - tw.pos.z) / RUN;
+    const ox = -hw + hw * i / 2, oz = -hd + hd * j / 2;
+    const reach = Math.hypot(ox - ox0, oz - oz0) / RUN;
     let m = Infinity;
     for (const w of wisps) {
       if (!w.alive) continue;
       for (let t = 0; t <= 1.0; t += 0.1) {
-        wispPos(w, timeAlive + t, _w);
-        // on the way there it is still near where it stands now
-        const px = t < reach ? tw.pos.x : x, pz = t < reach ? tw.pos.z : z;
+        wispPos(w, T + t, _w);
+        const f = reach > 1e-3 ? Math.min(1, t / reach) : 1;   // still on its way there
+        const px = cxAt(here, T + t) + ox0 + (ox - ox0) * f, pz = czAt(here, T + t) + oz0 + (oz - oz0) * f;
         m = Math.min(m, Math.hypot(_w.x - px, _w.y - tw.pos.y, _w.z - pz));
       }
     }
-    if (m > best + 0.05) { best = m; bx = x; bz = z; }
+    if (m > best + 0.05) { best = m; bx = ox; bz = oz; }
   }
-  arrive(tw, bx, bz, out);
+  arrive(tw, here.cx + bx, here.cz + bz, out);
   return true;
+}
+
+// In the air, heading for platform t at game time T0: aim at where the platform
+// will be when the twin gets there. Momentum carried off a moving platform can't
+// be steered away, so aim upstream of the spot by the drift it will add before
+// touching down. Holds jump for full height and spends the double jump only if
+// it would otherwise fall short. (tw may be the take-off simulation's ghost.)
+function airControl(tw, t, aim, out, T0, clear) {
+  const tl = timeToY(tw, t.y);
+  clampAt(t, cxAt(t, T0 + tl), czAt(t, T0 + tl), tw.pos.x + tw.carry.x * tl, tw.pos.z + tw.carry.z * tl, insetFor(t, 0.9), aim);
+  if (clear) landClear(t, aim);
+  out.x = 0; out.z = 0; out.press = false;
+  arrive(tw, aim.x - tw.carry.x * tl, aim.z - tw.carry.z * tl, out);
+  out.hold = tw.vel.y > 0;
+  if (tw.jumps < 2 && tw.dashing <= 0 && tw.vel.y < 2.5 && !canLand(tw, t, T0)) { out.press = true; out.hold = true; }
+}
+
+// Ghost runs: before committing to a hop that involves a moving platform (or a
+// dash in mid-air), play it out on a copy of the twin — same air controller,
+// same air physics, against where every mover will be — and see where it lands.
+const _gh = { pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, carry: { x: 0, y: 0, z: 0 }, jumps: 1, dashing: 0, jumpCut: false };
+const _ga = { x: 0, z: 0 }, _go = { x: 0, z: 0, hold: false, press: false };
+// The ghost is in the air at game time T: fly it with the air controller and
+// stepTwin's air physics; true if it comes down on `next`.
+function ghostLands(g, next, T) {
+  const dt = 1 / 60, k = Math.min(1, 24 * dt / RUN);
+  for (let t = 0; t < 2.5; t += dt, T += dt) {
+    airControl(g, next, _ga, _go, T, false);
+    if (_go.press) { g.vel.y = DJUMP_V; g.jumps = 2; }
+    g.vel.x += (_go.x * RUN - g.vel.x) * k;
+    g.vel.z += (_go.z * RUN - g.vel.z) * k;
+    let gr = (g.vel.y > 0 && !g.jumpCut) ? G : FALL_G;
+    if (Math.abs(g.vel.y) < APEX_V) gr *= APEX_SCALE;
+    g.vel.y = Math.max(-TERM_V, g.vel.y - gr * dt);
+    const prevBottom = g.pos.y - 0.85;
+    g.pos.x += (g.vel.x + g.carry.x) * dt; g.pos.z += (g.vel.z + g.carry.z) * dt; g.pos.y += g.vel.y * dt;
+    if (g.vel.y <= 0) {
+      const bottom = g.pos.y - 0.85;
+      let landed = null;
+      for (const p of platforms) {
+        if (Math.abs(g.pos.x - cxAt(p, T + dt)) > p.w / 2 + 0.18 || Math.abs(g.pos.z - czAt(p, T + dt)) > p.d / 2 + 0.18) continue;
+        if (prevBottom >= p.y - 0.08 && bottom <= p.y && (!landed || p.y > landed.y)) landed = p;
+      }
+      if (landed) return landed === next;
+    }
+    if (g.pos.y < -12) return false;
+  }
+  return false;
+}
+function ghostFrom(tw) {
+  const g = _gh;
+  g.pos.x = tw.pos.x; g.pos.y = tw.pos.y; g.pos.z = tw.pos.z;
+  g.vel.x = tw.vel.x; g.vel.y = 0; g.vel.z = tw.vel.z;
+  g.carry.x = 0; g.carry.y = 0; g.carry.z = 0;
+  g.jumps = 0; g.jumpCut = false;
+  return g;
+}
+// At the lip, jump about to fire: does a jump right now come down on `next`?
+// (The go/no-go call below is made before the run-up, so it is checked again.)
+function hopLands(tw, next) {
+  const g = ghostFrom(tw);
+  g.vel.y = JUMP_V; g.jumps = 1;
+  g.carry.x = tw.platVel.x; g.carry.z = tw.platVel.z;
+  return ghostLands(g, next, timeAlive);
+}
+// Go/no-go for a hop involving a mover: if the twin starts its run-up now —
+// riding `here`, running at `next`, jumping at the lip with whatever momentum
+// the platform gives it — does it come down on `next`?
+function runHopLands(tw, here, next) {
+  const g = ghostFrom(tw), dt = 1 / 60, k = Math.min(1, 42 * dt / RUN);
+  let T = timeAlive;
+  for (let t = 0; t < 1.2; t += dt, T += dt) {
+    clampAt(next, cxAt(next, T), czAt(next, T), g.pos.x, g.pos.z, insetFor(next, 0.9), _ga);
+    const dx = _ga.x - g.pos.x, dz = _ga.z - g.pos.z, d = Math.hypot(dx, dz) || 1, ux = dx / d, uz = dz / d;
+    g.vel.x += (ux * RUN - g.vel.x) * k;
+    g.vel.z += (uz * RUN - g.vel.z) * k;
+    const hx = cxAt(here, T + dt), hz = czAt(here, T + dt), ddx = hx - cxAt(here, T), ddz = hz - czAt(here, T);
+    g.pos.x += g.vel.x * dt + ddx; g.pos.z += g.vel.z * dt + ddz;
+    const lx = g.pos.x + g.vel.x * 0.06 + ux * 0.12 - hx, lz = g.pos.z + g.vel.z * 0.06 + uz * 0.12 - hz;
+    if (Math.abs(lx) > here.w / 2 || Math.abs(lz) > here.d / 2) {       // the lip: jump
+      g.vel.y = JUMP_V; g.jumps = 1;
+      g.carry.x = ddx / dt; g.carry.z = ddz / dt;
+      return ghostLands(g, next, T + dt);
+    }
+  }
+  return false;
 }
 
 // Controls that take `tw` to platform `goal`, then to (gx, gz) on it, one hop at a
@@ -600,22 +742,15 @@ function navigate(tw, goal, gx, gz, ai, out) {
   out.x = 0; out.z = 0; out.hold = false; out.press = false;
   const here = tw.standingOn;
   if (!here) {
-    ai.go = false;
+    ai.go = false; ai.mode = 'air';
     const t = ai.hop || tw.lastPlat || goal;
     if (!t) return out;
-    clampOn(t, tw.pos.x, tw.pos.z, insetFor(t, 0.9), ai.aim);
-    landClear(t, ai.aim);
-    // Momentum carried off a moving platform can't be steered away, so aim
-    // upstream of the spot by the drift it will add before touching down.
-    const tl = timeToY(tw, t.y);
-    arrive(tw, ai.aim.x - tw.carry.x * tl, ai.aim.z - tw.carry.z * tl, out);
-    out.hold = tw.vel.y > 0;
-    if (tw.jumps < 2 && tw.dashing <= 0 && tw.vel.y < 2.5 && !canLand(tw, t)) { out.press = true; out.hold = true; }
+    airControl(tw, t, ai.aim, out, timeAlive, true);
     return out;
   }
   const route = goal && here !== goal ? navRoute(here, goal) : null, next = route && route[1];
   if (!next) {
-    ai.hop = null; ai.go = false;
+    ai.hop = null; ai.go = false; ai.mode = 'walk';
     if (goal) { clampOn(here, gx, gz, insetFor(here, 0.45), _a); arrive(tw, _a.x, _a.z, out); }
     return out;
   }
@@ -628,19 +763,28 @@ function navigate(tw, goal, gx, gz, ai, out) {
     // Some mover hops are never short (the X mover never comes within 3.9 m of
     // its neighbours), so "close" means within reach of that pair's best gap.
     const near = Math.max(HOP_SAFE, gapBest(here, next) + 0.8);
-    const ready = walkOn || !moving || gap <= 1.2 || (gap <= near && gap < ai.prevGap - 1e-4);
+    const ready = (walkOn || !moving || gap <= 1.2 || (gap <= near + 1.5 && runHopLands(tw, here, next))) && timeAlive >= ai.holdUntil;
     ai.prevGap = gap;
     if (ready && (walkOn || hopClear(tw, here, ai.aim))) ai.go = true;
     else {                                         // wait a step back from the lip, for a run-up
+      ai.mode = ready ? 'wait-wisp' : 'wait-mover';
       clampOn(here, ai.aim.x, ai.aim.z, insetFor(here, 1.0), _a);
       arrive(tw, _a.x, _a.z, out);
       return out;
     }
   }
+  ai.mode = 'hop';
   const dx = ai.aim.x - tw.pos.x, dz = ai.aim.z - tw.pos.z, d = Math.hypot(dx, dz) || 1;
   out.x = dx / d; out.z = dz / d;
   if (!walkOn && !onFoot(here, tw.pos.x + tw.vel.x * 0.06 + out.x * 0.12, tw.pos.z + tw.vel.z * 0.06 + out.z * 0.12, 0)) {
-    out.press = true; out.hold = true;             // at the lip: jump
+    // At the lip: jump — unless a mover is involved and the jump wouldn't land
+    // (then back off, wait a moment and look again).
+    if ((here.move || next.move) && !hopLands(tw, next)) {
+      ai.go = false; ai.prevGap = Infinity; ai.holdUntil = timeAlive + 0.3; ai.mode = 'abort';
+      out.x = 0; out.z = 0;
+      return out;
+    }
+    out.press = true; out.hold = true;
   }
   return out;
 }
@@ -733,6 +877,9 @@ function startDash(tw, ux, uz) {
 const _threats = [];
 function fight(tw, leader, out) {
   const here = tw.standingOn;
+  // No sword-work from a moving platform: it slides out from under a slash
+  // (and the slash's way back). On a mover the ally dodges instead.
+  if (here.move) return false;
   _threats.length = 0;
   const consider = (x, y, z, slashDy, hitDy) => {
     const dy = Math.abs(y - tw.pos.y);
@@ -746,14 +893,19 @@ function fight(tw, leader, out) {
   _threats.sort((a, b) => a.score - b.score);
   const ready = tw.dashCd <= 0 && tw.dashing <= 0;
   if (!ready) {
+    // Slash recharging: step away from everything close (a horde surrounds).
+    let rx = 0, rz = 0, close = false;
     for (const t of _threats) {
-      if (t.d >= 2.2) continue;
-      const d = Math.max(t.d, 1e-3);
-      clampOn(here, tw.pos.x + (tw.pos.x - t.x) / d * 2, tw.pos.z + (tw.pos.z - t.z) / d * 2, insetFor(here, 0.45), _a);
-      arrive(tw, _a.x, _a.z, out);
-      return true;
+      if (t.d >= 3) continue;
+      const d = Math.max(t.d, 0.2);
+      rx += (tw.pos.x - t.x) / (d * d); rz += (tw.pos.z - t.z) / (d * d);
+      if (t.d < 2.2) close = true;
     }
-    return false;
+    if (!close) return false;
+    const r = Math.hypot(rx, rz) || 1;
+    clampOn(here, tw.pos.x + rx / r * 2, tw.pos.z + rz / r * 2, insetFor(here, 0.45), _a);
+    arrive(tw, _a.x, _a.z, out);
+    return true;
   }
   for (const t of _threats) {
     if (!t.slash) continue;
@@ -779,35 +931,55 @@ function fight(tw, leader, out) {
 }
 
 // Coming down beside a zombie (or a wisp drifting across the hop)? Cut it
-// down from the air, as long as the slash ends over ground it can land on.
+// down from the air, as long as the slash ends over ground it can land on — or,
+// coming down on a zombie with the double jump still in hand, ends close enough
+// to that zombie's platform to jump back to it (small platforms leave no room
+// for a slash that stays over ground, and landing on a zombie is a sure hit).
 function airSlash(tw) {
   if (tw.dashCd > 0 || tw.dashing > 0 || tw.vel.y > 1.5) return false;
-  const tryAt = (x, y, z, lo, hi) => {
+  const tryAt = (x, y, z, lo, hi, home) => {
     const dy = tw.pos.y - y;
     if (dy < lo || dy > hi) return false;
-    const dx = x - tw.pos.x, dz = z - tw.pos.z, d = Math.hypot(dx, dz);
-    if (d > DASH_HIT || d < 1e-3) return false;
+    let dx = x - tw.pos.x, dz = z - tw.pos.z, d = Math.hypot(dx, dz);
+    if (d > DASH_HIT) return false;
+    if (d < 0.3) {                                  // right overhead: slash on along its way
+      const v = Math.hypot(tw.vel.x, tw.vel.z);
+      if (v > 0.5) { dx = tw.vel.x; dz = tw.vel.z; d = v; }
+      else if (home) { dx = home.cx - tw.pos.x; dz = home.cz - tw.pos.z; d = Math.hypot(dx, dz) || 1; }
+      else return false;
+    }
     const ux = dx / d, uz = dz / d;
-    if (!slashLands(tw, tw.pos.x, tw.pos.z, ux, uz)) return false;
+    const back = !slashLands(tw, tw.pos.x, tw.pos.z, ux, uz);
+    if (back && !(home && tw.jumps < 2 && slashReturns(tw, home, tw.pos.x, tw.pos.z, ux, uz))) return false;
     startDash(tw, ux, uz);
+    if (back) { tw.ai.hop = home; tw.ai.go = false; }
     return true;
   };
   for (const z of zombies) {
     if (!z.alive || z.dying) continue;
     const c = z.group.position;
-    if (tryAt(c.x, c.y + 0.95, c.z, -0.6, 1.05)) return true;
+    if (tryAt(c.x, c.y + 0.95, c.z, -0.6, 1.1, z.plat)) return true;
   }
   for (const w of wisps) {
     if (!w.alive) continue;
     wispPos(w, timeAlive + 0.05, _w);
-    if (tryAt(_w.x, _w.y, _w.z, -0.55, 0.55)) return true;
+    if (tryAt(_w.x, _w.y, _w.z, -0.55, 0.55, null)) return true;
+  }
+  return false;
+}
+
+function zombieNear(tw, r) {
+  for (const z of zombies) {
+    if (!z.alive || z.dying) continue;
+    const c = z.group.position;
+    if (Math.abs(c.y + 0.95 - tw.pos.y) < 1.2 && Math.hypot(c.x - tw.pos.x, c.z - tw.pos.z) < r) return true;
   }
   return false;
 }
 
 function resetAi(ai) {
-  ai.hop = null; ai.go = false; ai.prevGap = Infinity;
-  ai.farT = 0; ai.stuckT = 0; ai.stuckOn = null; ai.brakeT = 0;
+  ai.hop = null; ai.go = false; ai.prevGap = Infinity; ai.goal = null; ai.holdUntil = 0;
+  ai.farT = 0; ai.waitT = 0; ai.stuckT = 0; ai.stuckOn = null; ai.brakeT = 0;
 }
 // The ally was cut down or fell: no death and no penalty — it dissolves, then
 // re-forms beside you.
@@ -833,26 +1005,109 @@ function regroup(tw, leader) {
   resetAi(tw.ai);
 }
 
+// Catching up: a dash covers 3.6 m in 0.18 s, more than twice a run. Behind
+// you (or held up by a wisp in its hop), the ally dashes across a level or
+// downward gap when the dash ends on the next platform — cutting down whatever
+// is in the way — and dashes along a big platform towards you.
+function catchUpDash(tw, here, ai, far) {
+  if (!here || here.move || tw.dashCd > 0 || tw.dashing > 0) return false;
+  if (!(far || ai.mode === 'wait-wisp')) return false;
+  const tx = ai.mode === 'walk' ? _f.x : ai.aim.x, tz = ai.mode === 'walk' ? _f.z : ai.aim.z;
+  const dx = tx - tw.pos.x, dz = tz - tw.pos.z, d = Math.hypot(dx, dz);
+  // along a platform: only for a long way; across a gap: the dash must end on the far side
+  if (ai.mode === 'walk' ? d < 5 : (d < 2.2 || d > 4.4)) return false;
+  const ux = dx / d, uz = dz / d, reach = DASH_SPEED * DASH_T;
+  if (ai.mode === 'walk') {
+    if (!dashSafe(tw, tw.pos.x, tw.pos.z, ux, uz)) return false;
+  } else {
+    const next = ai.hop;
+    if (!next || next.move || next.y > here.y + 0.05) return false;
+    if (!slashLands(tw, tw.pos.x, tw.pos.z, ux, uz) || !onFoot(next, tw.pos.x + ux * reach, tw.pos.z + uz * reach, 0.3)) return false;
+  }
+  startDash(tw, ux, uz);
+  ai.brakeT = ai.mode === 'walk' ? 0.14 : 0;
+  ai.mode = 'dash';
+  return true;
+}
+
+// Trailing you in mid-hop: a dash covers 3.6 m in 0.18 s and holds its height,
+// so dash on toward the landing spot when a ghost run of the dash and the rest
+// of the hop still comes down there. (Not with a zombie waiting on that
+// platform: the slash is kept for it.)
+function airCatchUp(tw, ai) {
+  if (tw.dashCd > 0 || tw.dashing > 0) return false;
+  const t = ai.hop || tw.lastPlat;
+  if (!t) return false;
+  for (const z of zombies) if (z.alive && !z.dying && z.plat === t) return false;
+  const dx = ai.aim.x - tw.pos.x, dz = ai.aim.z - tw.pos.z, d = Math.hypot(dx, dz);
+  if (d < 1.0) return false;
+  const ux = dx / d, uz = dz / d, feet = tw.pos.y - 0.85;
+  for (const p of platforms) {                     // nothing taller across the way
+    if (p.y <= feet + 0.05) continue;
+    for (let s = 0.5; s <= DASH_REACH + 0.5; s += 0.5) if (onFoot(p, tw.pos.x + ux * s, tw.pos.z + uz * s, -0.3)) return false;
+  }
+  const g = ghostFrom(tw), dt = 1 / 60;
+  g.jumps = tw.jumps; g.jumpCut = tw.jumpCut; g.carry.x = tw.carry.x; g.carry.z = tw.carry.z;
+  let T = timeAlive;
+  for (let s = 0; s < DASH_T - 1e-6; s += dt, T += dt) {
+    g.pos.x += (ux * DASH_SPEED + g.carry.x) * dt; g.pos.z += (uz * DASH_SPEED + g.carry.z) * dt;
+  }
+  g.vel.x = ux * DASH_SPEED * 0.45; g.vel.z = uz * DASH_SPEED * 0.45; g.vel.y = 0;
+  if (!ghostLands(g, t, T)) return false;
+  startDash(tw, ux, uz);
+  return true;
+}
+
 // One step of the ally's brain; returns true while it is at the controls.
 function allyThink(tw, leader, dt) {
   const ai = tw.ai, out = tw.ctl;
-  out.x = 0; out.z = 0; out.hold = false;
-  const here = tw.standingOn, goal = leader.standingOn || leader.lastPlat;
+  out.x = 0; out.z = 0; out.hold = false; out.boost = 1;
+  // Where the leader is headed: its platform or, mid-jump, the one it is about to
+  // land on, so the ally starts its own run-up while the leader is still in the
+  // air instead of a whole hop later.
+  // (The prediction is sticky: it can flicker near an edge, and a goal that flips
+  // back and forth would walk the ally in circles and kill its run-up.)
+  if (leader.standingOn) ai.goal = leader.standingOn;
+  else { const pl = predictLanding(leader); if (pl) ai.goal = pl; else if (!ai.goal) ai.goal = leader.lastPlat; }
+  const here = tw.standingOn, goal = ai.goal;
   // Lost the thread — far behind, or stalled on one platform? Regroup beside you.
-  ai.farT = tw.pos.distanceTo(leader.pos) > ALLY_FAR ? ai.farT + dt : 0;
+  const gapL = tw.pos.distanceTo(leader.pos);
+  ai.farT = gapL > ALLY_FAR ? ai.farT + dt : 0;
+  // Stuck waiting on a mover (or a wisp) with you already well ahead: rather than
+  // make you wait, it re-forms by your side.
+  const waiting = ai.mode === 'wait-mover' || ai.mode === 'wait-wisp' || ai.mode === 'abort';
+  ai.waitT = waiting && gapL > ALLY_WAIT_FAR ? (ai.waitT || 0) + dt : 0;
   if (!here || here === goal || here !== ai.stuckOn) { ai.stuckOn = here; ai.stuckT = 0; }
   else ai.stuckT += dt;
-  if (ai.farT > 1.5 || ai.stuckT > ALLY_STUCK) { allyDown(tw, 0.3, ai.farT > 1.5 ? 'far' : 'stuck'); return false; }
+  if (ai.farT > 1.5 || ai.stuckT > ALLY_STUCK || ai.waitT > 0.6) {
+    allyDown(tw, 0.3, ai.farT > 1.5 ? 'far' : ai.waitT > 0.6 ? 'wait' : 'stuck');
+    return false;
+  }
   // Out of jumps and dropping well below where it was headed: re-form now.
   const ref = ai.hop || tw.lastPlat;
   if (!here && tw.jumps >= 2 && tw.vel.y < 0 && ref && tw.pos.y - 0.85 < ref.y - 2.5) { allyDown(tw, 0.45, 'fall'); return false; }
-  if (tw.dashing > 0) return true;
-  if (ai.brakeT > 0) { ai.brakeT -= dt; out.x = -tw.dashDir.x; out.z = -tw.dashDir.z; return true; }
-  if (here && fight(tw, leader, out)) return true;
-  if (!here && airSlash(tw)) return true;
-  if (here && dodgeWisps(tw, here, out)) return true;
+  if (tw.dashing > 0) { ai.mode = 'dash'; return true; }
+  // After a slash, brake against its slide — on the ground. Off an edge, the air
+  // controller below steers back and spends the double jump in time instead.
+  if (ai.brakeT > 0) {
+    ai.brakeT -= dt;
+    if (here && zombieNear(tw, 1.8)) ai.brakeT = 0;  // braking back into the horde: step clear instead
+    else if (here) { ai.mode = 'brake'; out.x = -tw.dashDir.x; out.z = -tw.dashDir.z; return true; }
+  }
+  if (here && fight(tw, leader, out)) { ai.mode = 'fight'; return true; }
+  if (!here && airSlash(tw)) { ai.mode = 'dash'; return true; }
+  if (here && dodgeWisps(tw, here, out)) { ai.mode = 'dodge'; return true; }
   followPoint(tw, leader, _f);
   navigate(tw, goal, _f.x, _f.z, ai, out);
+  if (!here && gapL > ALLY_CATCH && airCatchUp(tw, ai)) { ai.mode = 'dash'; out.x = 0; out.z = 0; out.press = false; return true; }
+  if ((ai.mode === 'hop' || ai.mode === 'wait-wisp' || ai.mode === 'walk') && catchUpDash(tw, here, ai, gapL > ALLY_CATCH + 1)) {
+    out.x = 0; out.z = 0; out.press = false;
+    return true;
+  }
+  // Trailing you on solid ground: run faster to close up (never on a mover,
+  // where hop timing assumes a plain run, and never into a fight).
+  if (here && !here.move && (ai.mode === 'walk' || ai.mode === 'hop') && gapL > ALLY_CATCH)
+    out.boost = 1 + Math.min(0.4, (gapL - ALLY_CATCH) * 0.1);
   if (out.press) tw.buffer = BUFFER;
   return true;
 }
@@ -862,7 +1117,7 @@ function toggleAlly() {
   const idle = twins[1 - active];
   if (idle.ai.down > 0) regroup(idle, twins[active]);
   resetAi(idle.ai);
-  idle.ctl.x = 0; idle.ctl.z = 0; idle.ctl.hold = false;
+  idle.ctl.x = 0; idle.ctl.z = 0; idle.ctl.hold = false; idle.ctl.boost = 1;
   sfx.ally();
   refreshTwinTag();
 }
@@ -933,12 +1188,12 @@ function restart() {
     tw.carry.set(0, 0, 0); tw.platVel.set(0, 0, 0);
     tw.speedH = 0; tw.backToBack = false;
     tw.standingOn = null; tw.onGround = false; tw.lastPlat = platforms[0];
-    tw.ctl.x = 0; tw.ctl.z = 0; tw.ctl.hold = false;
+    tw.ctl.x = 0; tw.ctl.z = 0; tw.ctl.hold = false; tw.ctl.boost = 1;
     tw.ai.down = 0; resetAi(tw.ai);
     tw.model.rig.scale.setScalar(1);
   });
   active = 0;
-  allyKills = 0; allyDowns = 0;
+  allyKills = 0; allyDowns = 0; allyWisps = 0; allyHorde = 0;
   refreshTwinTag();
   scrollData.forEach(s => { s.got = false; s.mesh.visible = true; });
   wisps.forEach(w => { w.alive = true; w.mesh.visible = true; });
@@ -1108,7 +1363,8 @@ function stepTwin(tw, dt, controlled) {
   }
   const inp = tw.ctl;
   const jumpHeld = controlled && inp.hold;
-  const targetVX = controlled ? inp.x * RUN : 0, targetVZ = controlled ? inp.z * RUN : 0;
+  const run = controlled && tw.onGround ? RUN * inp.boost : RUN;
+  const targetVX = controlled ? inp.x * run : 0, targetVZ = controlled ? inp.z * run : 0;
   if (tw.dashing > 0) {
     tw.dashing -= dt;
     tw.vel.x = tw.dashDir.x * DASH_SPEED;
@@ -1308,6 +1564,9 @@ function updateZombies(dt) {
   }
 }
 
+// "(3 BY ALLY)": the ally's share of a kill total, on the win screen.
+function byAlly(n) { return n ? ' <span class="ally">(' + n + ' BY ALLY)</span>' : ''; }
+
 function collideWorld() {
   // Hazards, pickups and the goal only exist while playing — otherwise the horde
   // could kill the twin (and add deaths) on the title or victory screen.
@@ -1322,7 +1581,7 @@ function collideWorld() {
           w.alive = false;
           w.mesh.visible = false;
           wispsKilled++;
-          if (allyOn && tw !== twins[active]) allyKills++;
+          if (allyOn && tw !== twins[active]) { allyKills++; allyWisps++; }
           sfx.slash();
         } else {
           hitTwin(tw, 'wisp');
@@ -1340,7 +1599,7 @@ function collideWorld() {
       const d = Math.hypot(tw.pos.x - c.x, tw.pos.y - (c.y + 0.95), tw.pos.z - c.z);
       if (d < 1.15) {
         if (tw.dashing > 0) {
-          if (allyOn && tw !== twins[active] && !z.dying) allyKills++;
+          if (allyOn && tw !== twins[active] && !z.dying) { allyKills++; allyHorde++; }
           killZombie(z);
           break;
         } else if (d < 0.95) {
@@ -1364,11 +1623,16 @@ function collideWorld() {
     }
   }
   const act = twins[active];
+  // Either twin lights a lantern (the ally too, unless dissolved). The respawn
+  // point only ever moves on along the course (-z), so lighting one you ran
+  // past never sends you back to it.
   for (const l of lanterns) {
     if (l.lit) continue;
-    if (Math.abs(act.pos.x - l.pos.x) < 2.2 && Math.abs(act.pos.z - l.pos.z) < 2.2 && Math.abs(act.pos.y - l.pos.y) < 3) {
+    const by = twins.find(tw => tw.ai.down <= 0 &&
+      Math.abs(tw.pos.x - l.pos.x) < 2.2 && Math.abs(tw.pos.z - l.pos.z) < 2.2 && Math.abs(tw.pos.y - l.pos.y) < 3);
+    if (by) {
       l.lit = true;
-      checkpoint.copy(l.pos).add(new THREE.Vector3(0, 0.9, 0.8));
+      if (l.pos.z + 0.8 < checkpoint.z) checkpoint.copy(l.pos).add(new THREE.Vector3(0, 0.9, 0.8));
       l.lampMat.color.set(0xffd27a);
       l.lampMat.emissive = new THREE.Color(0xcc7722);
       l.light = new THREE.PointLight(0xffb060, 1.1, 11);
@@ -1384,9 +1648,8 @@ function collideWorld() {
     $('winStats').innerHTML =
       'TIME — ' + m + ':' + s + '<br>' +
       'SCROLLS — ' + collected + ' / ' + TOTAL_SCROLLS + '<br>' +
-      'WISPS SLASHED — ' + wispsKilled + ' / ' + TOTAL_WISPS + '<br>' +
-      'HORDE SLAIN — ' + hordeSlain + '<br>' +
-      (allyKills ? 'ALLY KILLS — ' + allyKills + '<br>' : '') +
+      'WISPS SLASHED — ' + wispsKilled + ' / ' + TOTAL_WISPS + byAlly(allyWisps) + '<br>' +
+      'HORDE SLAIN — ' + hordeSlain + byAlly(allyHorde) + '<br>' +
       'DEATHS — ' + deaths + '<br>' +
       'FINAL DUSK — ' + Math.round(collected / TOTAL_SCROLLS * 100) + '%';
     $('win').classList.remove('hidden');
@@ -1506,12 +1769,12 @@ function physicsStep(dt) {
     let controlled = false;
     if (playing && i === active) {
       const inp = getInput();
-      tw.ctl.x = inp.x; tw.ctl.z = inp.z; tw.ctl.hold = !!(keys.Space || padJumpHeld);
+      tw.ctl.x = inp.x; tw.ctl.z = inp.z; tw.ctl.hold = !!(keys.Space || padJumpHeld); tw.ctl.boost = 1;
       controlled = true;
     } else if (playing && allyOn) {
       controlled = allyThink(tw, leader, dt);
     }
-    if (!controlled) { tw.ctl.x = 0; tw.ctl.z = 0; tw.ctl.hold = false; }
+    if (!controlled) { tw.ctl.x = 0; tw.ctl.z = 0; tw.ctl.hold = false; tw.ctl.boost = 1; }
     stepTwin(tw, dt, controlled);
   }
   updateBackToBack();
@@ -1571,7 +1834,7 @@ window.NT = {
   get debug() {
     return {
       state, elapsed, collected, deaths, wispsKilled, hordeSlain, active,
-      ally: { on: allyOn, kills: allyKills, downs: allyDowns, down: twins[1 - active].ai.down > 0 },
+      ally: { on: allyOn, kills: allyKills, wisps: allyWisps, horde: allyHorde, downs: allyDowns, down: twins[1 - active].ai.down > 0 },
       zombies: { total: zombies.length, alive: zombies.filter(z => z.alive).length, sample: zombies[0] ? zombies[0].group.position.toArray() : null },
       _zombies: zombies,
       twins: twins.map(t => ({ pos: t.pos.toArray(), onGround: t.onGround, dashing: t.dashing, invuln: t.invuln, visible: t.model.root.visible })),
