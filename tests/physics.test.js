@@ -24,6 +24,9 @@ const HOOK = `
   get allyOn(){return typeof allyOn !== 'undefined' && allyOn},
   get allyKills(){return typeof allyKills !== 'undefined' ? allyKills : 0},
   get allyDowns(){return typeof allyDowns !== 'undefined' ? allyDowns : 0},
+  get allyWisps(){return typeof allyWisps !== 'undefined' ? allyWisps : null},
+  get allyHorde(){return typeof allyHorde !== 'undefined' ? allyHorde : null},
+  get lanterns(){return lanterns}, get hordeSlain(){return hordeSlain},
   get nav(){return typeof navigate !== 'undefined' ? navigate : null},
   get checkpoint(){return checkpoint},
   killZombie,
@@ -335,6 +338,50 @@ S.allySwap = file => {                          // swap bodies mid-course: the n
   g.place(L, 0, 1.55, -17); g.run(3, 60);
   return { active: T.active, deaths: T.deaths - d0, near: A.pos.distanceTo(L.pos) };
 };
+// The ally lights lanterns too, and its lantern is your respawn point — but the
+// respawn point never moves back along the course, and a dissolved ally lights
+// nothing.
+S.allyLantern = file => {
+  const g = boot(file, 6); g.start({ ally: true }); g.clearHazards(); g.run(0.3, 60);
+  const T = g.T, L = T.twins[0], A = T.twins[1], lt = T.lanterns;
+  const at = (tw, l) => { g.place(tw, l.pos.x, l.pos.y + 0.9, l.pos.z + 0.8); g.run(0.1, 60); };
+  at(A, lt[0]);                                  // ally reaches lantern 1 on its own
+  const lit0 = lt[0].lit, cp0 = T.checkpoint.z;
+  g.place(L, 3.5, -9, -13.5); g.run(1.5, 60);    // you fall: back at the ally's lantern
+  const respawnZ = L.pos.z;
+  at(L, lt[2]);                                  // you light lantern 3...
+  at(A, lt[1]);                                  // ...then the ally lights lantern 2, behind you
+  const cpAfter = T.checkpoint.z;
+  A.ai.down = 5; g.place(A, lt[3].pos.x, lt[3].pos.y + 0.9, lt[3].pos.z); g.run(0.1, 60);
+  return { lit0, cp0, want0: lt[0].pos.z + 0.8, respawnZ, lit1: lt[1].lit, cpAfter, want2: lt[2].pos.z + 0.8, downLit: lt[3].lit, deaths: T.deaths };
+};
+// Win screen: the ally's kills are its share of the wisp and horde totals.
+S.allyShare = file => {
+  const g = boot(file, 5); g.start({ ally: true }); g.clearWisps(); g.run(0.3, 60);
+  const T = g.T, L = T.twins[0], A = T.twins[1];
+  g.place(L, 0, 0.9, -131); g.place(A, 1.2, 0.9, -130); g.run(0.3, 60);
+  g.run(12, 60, () => { L.invuln = 1e9; });
+  const mine = T.zombies.find(z => z.alive && !z.dying);
+  if (mine) T.killZombie(mine);                  // one of the horde slain by you
+  g.place(L, 0, 0.9, -139.6); g.run(0.2, 60);
+  const stats = g.el('winStats').innerHTML.replace(/<br>/g, ' · ').replace(/<[^>]+>/g, '');
+  const m = /HORDE SLAIN — (\d+) \((\d+) BY ALLY\)/.exec(stats);
+  return { won: T.state === 'won', line: m ? m[0] : stats, total: m ? +m[1] : null, byAlly: m ? +m[2] : null,
+    hordeSlain: T.hordeSlain, allyHorde: T.allyHorde, allyWisps: T.allyWisps, allyKills: T.allyKills };
+};
+// Swap into the ally right after it ran flat out to catch up: you must get the
+// plain run speed, not the ally's catch-up boost.
+S.swapSpeed = file => {
+  const g = boot(file); g.start({ ally: true }); g.clearHazards(); g.addTestFloor(); g.run(0.3, 60);
+  const T = g.T;
+  g.place(T.twins[0], 0, 20.9, 1100); g.place(T.twins[1], 0, 20.9, 1120); g.run(0.5, 60);
+  T.twins[1].ctl.boost = 1.4;                    // as the ally's last step left it
+  g.tap('Tab'); g.run(0.1, 60);
+  const tw = T.twins[T.active];
+  let top = 0;
+  g.key('KeyW', true); g.run(1.5, 60, () => { top = Math.max(top, Math.hypot(tw.vel.x, tw.vel.z)); }); g.key('KeyW', false);
+  return { active: T.active, top };
+};
 // A scripted (invulnerable) player runs the real course with the same navigation
 // the ally uses, but through the real controls (stick, jump key); the ally has to
 // keep up the whole way. Returns whether the player reached the torii and where
@@ -342,7 +389,7 @@ S.allySwap = file => {                          // swap bodies mid-course: the n
 S.botRun = (file, ally, seed) => {
   const g = boot(file, seed); g.start({ ally });
   const T = g.T, L = () => T.twins[T.active];
-  const ai = { down: 0, downT: 1, hop: null, go: false, prevGap: Infinity, aim: { x: 0, z: 0 }, farT: 0, stuckT: 0, stuckOn: null, brakeT: 0, why: '' };
+  const ai = { down: 0, downT: 1, hop: null, go: false, prevGap: Infinity, aim: { x: 0, z: 0 }, farT: 0, stuckT: 0, stuckOn: null, brakeT: 0, why: '', mode: '', goal: null, holdUntil: 0 };
   const out = { x: 0, z: 0, hold: false, press: false };
   const goal = T.platforms[17];
   let held = false, wasPlat = null, t = 0, gapSum = 0, gapMax = 0, n = 0;
@@ -409,8 +456,19 @@ const CHECKS = [
   ['an ally keeps up with a player running the whole course', f => {
     const runs = [11, 12, 13].map(seed => S.botRun(f, true, seed));
     const won = runs.filter(r => r.won).length, meanGap = runs.reduce((n, r) => n + r.meanGap, 0) / runs.length, maxGap = Math.max(...runs.map(r => r.maxGap)), downs = runs.reduce((n, r) => n + r.downs, 0), kills = runs.reduce((n, r) => n + r.kills, 0);
-    return { ok: won === runs.length && meanGap < 12 && maxGap < 40 && downs <= 9 && kills >= 5, got: `${won}/3 runs reach the torii (${runs.map(r => r.secs.toFixed(0)).join('/')} s), ally ${meanGap.toFixed(1)} m away on average (max ${maxGap.toFixed(0)}), ${kills} ally kills, ${downs} regroups` };
+    return { ok: won === runs.length && meanGap < 9 && maxGap < 30 && downs <= 9 && kills >= 10, got: `${won}/3 runs reach the torii (${runs.map(r => r.secs.toFixed(0)).join('/')} s), ally ${meanGap.toFixed(1)} m away on average (max ${maxGap.toFixed(0)}), ${kills} ally kills, ${downs} regroups` };
   }],
+  ['the ally lights lanterns; the respawn point only moves forward', f => {
+    const r = S.allyLantern(f);
+    const ok = r.lit0 && Math.abs(r.cp0 - r.want0) < 0.01 && Math.abs(r.respawnZ - r.want0) < 1.5 && r.lit1 && Math.abs(r.cpAfter - r.want2) < 0.01 && !r.downLit;
+    return { ok, got: `ally lit 1: ${r.lit0}, you respawn at z ${r.respawnZ.toFixed(1)} (lantern ${r.want0.toFixed(1)}); ally lit 2 behind you: ${r.lit1}, respawn stays at ${r.cpAfter.toFixed(1)}; dissolved ally lit 4: ${r.downLit}` };
+  }],
+  ['win screen shows the ally\'s share of the kills', f => {
+    const r = S.allyShare(f);
+    const ok = r.won && r.allyHorde > 0 && r.byAlly === r.allyHorde && r.total === r.hordeSlain && r.total > r.byAlly && r.allyKills === r.allyHorde + r.allyWisps;
+    return { ok, got: r.line + `; ally kills ${r.allyKills} = ${r.allyHorde} horde + ${r.allyWisps} wisps` };
+  }],
+  ['swapping into the ally gives you the plain run speed', f => { const r = S.swapSpeed(f); return { ok: r.active === 1 && r.top > 7.5 && r.top < 8.05, got: `top speed ${r.top.toFixed(2)} m/s (run 8)` }; }],
   ['soak: 120 s random input @60fps, all finite', f => { const n = S.soak(f, 120, false); return { ok: n === 0, got: n + ' non-finite samples' }; }],
   ['soak: 120 s random input, jittery 4-124 ms frames, all finite', f => { const n = S.soak(f, 120, true); return { ok: n === 0, got: n + ' non-finite samples' }; }],
 ];
