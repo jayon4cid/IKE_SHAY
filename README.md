@@ -1,8 +1,8 @@
-# Ninja Twins — Dusk Run
+# Ike & Shay — Day Zero
 
-A single-file, playable build of *Mirrored Ember*: two bodies grown from one seed, running a dusk-lit course toward a torii gate while the first-day horde shambles in.
+Two siblings, two blades, one way out. A single-file, third-person 3D action-platformer built on Three.js: twin swordsmen **Ike** (blue, katana) and **Shay** (red, twin blades) fight through the first night of the zombie outbreak toward an evac helicopter, with Contra-style relentless pressure and an arcade scoring loop.
 
-Everything lives in `index.html`. The only dependency is Three.js from a CDN — no build step, no assets.
+Everything lives in `index.html`. The only dependency is Three.js r128 from a CDN — no build step, no image assets (all textures are drawn at runtime).
 
 ## Run it
 
@@ -16,44 +16,37 @@ npx serve .
 | Input | Action |
 | --- | --- |
 | WASD / Arrows | Run |
-| SPACE | Jump · double jump (coyote time + jump buffering) |
-| SHIFT or J | Dash-slash (destroys shadow wisps and zombies) |
-| TAB or Q | Swap twin |
+| SPACE | Jump · double jump |
+| **K** (or L) | **Slash** — aim-assisted arc, kills zombies, deflects spit |
+| SHIFT or J | Dash (i-frames, also kills weak enemies) |
+| TAB or Q | Swap twin — **tag-in** gives a free slash and keeps your combo |
+| **E** (or K + TAB) | **Palindrome burst** when the BOND meter is full |
+| N (title) | Toggle Nightmare mode |
 | R | Restart |
-| ENTER | Start |
-| Gamepad | Stick/D-pad move · A jump · X/B/RB dash · Y/LB/Select swap · Start start/restart |
+| Gamepad | Stick/D-pad move · A jump · X slash · B/RB dash · Y/LB swap · RT burst · Start |
 
-8BitDo controllers: set the pad to PC/XInput or Switch mode (most browsers expose both as a standard gamepad); the mapping above follows the standard layout.
+## How it plays
 
-## How the philosophy doc maps to the game
+**Easy to pick up.** Run, jump, press K. Slashes auto-aim at the nearest zombie, you have three hearts, getting hit knocks you back instead of ending the run, and your sibling follows you and swings at anything that gets close.
 
-- **One genome, two bodies** — Ao (blue, ponytail) and Aka (red) are both assembled from the same `buildTwin()` at ~1.75 m: mirrored katana at the hips, headband tails, flat toon colors, ink outlines via absolute-width inverted hulls. Same seed, different poses.
-- **The palindrome stance** — park both twins together while idle and they take the doc's back-to-back stance, facing out in opposite directions.
-- **The city is the clock** — the dusk parameter. Each of the 14 scrolls collected drags the sun lower and lerps one value through the entire palette: sky gradient, fog, sun color, hemisphere and directional light.
-- **The horde is a crowd system** — 11 parametric zombies in everyday clothes (shirts, ties, hoodies) with uneven reaching arms and lolling heads. They roam their platform, chase the nearest twin, and dissolve when slashed — pressure, never defeat. The last stretch before the torii is a continuous horde that reshuffles in from both edges.
-- **Cloth carries the motion** — headband tails and the ponytail sway on layered sine wind, tuned to read calm rather than flapping.
-- **Ink outlines, flat committed color** — every form gets an inverted-hull outline (vertex-normal offset, so thin blades and tails keep a clean 1.4 cm line without z-fighting); materials are unshaded toon flats with one moving light.
+**Hard to master.**
+- **Combo multiplier** (x1 → x8): chain kills inside 2.4 s. Taking a hit resets it.
+- **Tag-in**: swapping mid-combo makes the other twin strike instantly. Alternate Ike's wide arc (range) and Shay's two fast cuts (speed) to keep chains alive.
+- **BOND meter**: fills from kills, parries, supplies, and by standing back-to-back with your twin. At 100 press E for the **Palindrome** — both twins spin, a shockwave shreds everything nearby and you are briefly invulnerable.
+- **Parry**: slash a spitter's projectile or time a slash into a brute's wind-up. Parries refund your dash, fill BOND, and brutes take double damage.
+- **Enemies**: walkers (slow), runners (fast, fragile), brutes (2 hits, telegraphed ground slam), floaters (touch = hurt), spitter floaters (telegraphed projectile).
+- **Ranks**: S–D from score, supplies, max combo, time, and damage taken. Best score is saved locally. **Nightmare mode** is 1 heart, faster horde.
 
-## The course
+The night falls as you advance and collect supplies: afternoon haze → red dusk → midnight, driving the sky, fog, lights, burning skyline and window lights.
 
-- ~20 platforms with contrasting top surfaces: static hops, moving platforms (X and Z), a three-pillar sequence, and a long descent.
-- 4 checkpoint lanterns — light one and it becomes your respawn point.
-- 6 shadow wisps and the zombie horde — touch either and you're sent back; dash-slash destroys them.
-- The run ends at a torii gate with a stats screen (time, scrolls, wisps, horde, deaths, final dusk).
+## Design notes
 
-## Audio
-
-Zero assets: a tiny WebAudio synth generates jump, double jump, dash, slash, scroll, swap, lantern, death, and win sounds at runtime.
-
-## Known draft limitations
-
-- No separate attack button — the dash is the slash.
-- No twin-specific abilities yet; the swap is positional.
-- Skyline windows, smoke columns, and the helicopter from the doc are represented only by the dusk system and distant skyline blocks.
-- Single course, no seed randomization yet.
+- **Art bible**: furnace-orange horizon, violet night, cyan-blue Ike, hot-red Shay, grey-green horde. Three-step cel shading, smooth-normal ink outlines, fresnel rim light tinted per character, glow sprites for fire/eyes/blades, CSS vignette + scanlines + grain.
+- **Siblings read as family**: same face, hair colour, build and matching scarves; Ike has spiky hair, hoodie, sheathed katana; Shay has a high ponytail, bomber jacket, two short blades; mirrored cheek bandages.
+- **Burning city**: layered skyline, flanking towers with lit windows, smoke columns, a searchlight helicopter, drifting embers, wrecks/barricades/burning barrels on the platforms, shipping-container pillars, evac helipad with a beacon beam.
+- `art/` holds *Mirrored Severance*, a p5.js generative piece about the twins that set the palette.
 
 ## Verification
 
-- Full game script syntax-checked with `node --check`.
-- Headless smoke test (stubbed DOM/WebGL, real Three.js), 23 checks: 800+ simulated frames covering start → run → jump → double jump → dash → twin swap → zombie roam → void death → respawn → restart, with zero exceptions.
-- Regression tests for the reported bugs: respawn places the twin above the platform surface (no more falling through / death-loop vanishing), moving-platform collision uses live positions, side pushout prevents entering pillar volumes, and twin visibility never toggles off while not invulnerable.
+- `node --check` on the extracted game script.
+- Headless Chromium (Playwright, real Three.js) runs: zero page errors across title → play → slash/tag/burst → hit → void fall → parry → random-input soak → evac win → restart, with `window.NT.debug` assertions on score, combo, hearts, bond and enemy state.
