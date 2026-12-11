@@ -1,0 +1,11 @@
+{
+  "name": "ninja-twins-tests",
+  "private": true,
+  "description": "Headless physics & regression checks for ../index.html (real Three.js r128, stubbed DOM/WebGL).",
+  "scripts": {
+    "test": "node physics.test.js"
+  },
+  "devDependencies": {
+    "three": "0.128.0"
+  }
+}

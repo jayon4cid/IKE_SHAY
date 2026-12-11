@@ -21,13 +21,14 @@ npx serve .
 | SHIFT or J | Dash (i-frames, also kills weak enemies) |
 | TAB or Q | Swap twin — **tag-in** gives a free slash and keeps your combo |
 | **E** (or K + TAB) | **Palindrome burst** when the BOND meter is full |
+| **C** | **Ally AI** on / off — the twin you aren't controlling follows you and fights |
 | N (title) | Toggle Nightmare mode |
 | R | Restart |
-| Gamepad | Stick/D-pad move · A jump · X slash · B/RB dash · Y/LB swap · RT burst · Start |
+| Gamepad | Stick/D-pad move · A jump · X slash · B/RB dash · Y/LB swap · RT burst · R3 ally on/off · Start |
 
 ## How it plays
 
-**Easy to pick up.** Run, jump, press K. Slashes auto-aim at the nearest zombie, you have three hearts, getting hit knocks you back instead of ending the run, and your sibling follows you and swings at anything that gets close.
+**Easy to pick up.** Run, jump, press K. Slashes auto-aim at the nearest zombie, you have three hearts, getting hit knocks you back instead of ending the run, and your sibling follows you and fights at your side (**C** turns the ally AI off).
 
 **Hard to master.**
 - **Combo multiplier** (x1 → x8): chain kills inside 2.4 s. Taking a hit resets it.
@@ -46,7 +47,38 @@ The night falls as you advance and collect supplies: afternoon haze → red dusk
 - **Burning city**: layered skyline, flanking towers with lit windows, smoke columns, a searchlight helicopter, drifting embers, wrecks/barricades/burning barrels on the platforms, shipping-container pillars, evac helipad with a beacon beam.
 - `art/` holds *Mirrored Severance*, a p5.js generative piece about the twins that set the palette.
 
+## Ally AI
+
+The twin you aren't controlling follows you across the course and fights. It is on by default; **C** (pad R3) turns it off, and **TAB** swaps bodies — the twin you leave becomes the ally.
+
+- **Same body, same rules** — the AI drives the ally through the same stick-and-jump controls and physics a player uses: it runs, jumps, double-jumps and dashes with the same limits.
+- **Follows hop by hop** — it plans a route across the platforms (preferring several short hops), waits out a floater drifting across its jump, holds jump for full height and spends the double jump only when it would otherwise fall short. While you are mid-jump it already heads for the platform you are about to land on.
+- **Times the moving platforms** — before a hop onto or off a mover it simulates the run-up and the jump against where the platform will be, and only goes if that run lands.
+- **Keeps up when you sprint** — more than ~4 m behind it runs up to 40% faster on solid ground and dashes across level gaps.
+- **Fights** — it slashes the zombie or floater nearest you (then nearest itself) on foot or out of the air, never along a path that ends over the void, and swings at anything adjacent while its dash recharges.
+- **No penalty** — a hit or a fall doesn't cost you a heart or send you back: the ally dissolves and re-forms beside you. It also re-forms if it is left more than ~32 m behind, stalls on one platform, or is stuck waiting on a mover while you are far ahead. If *you* are sent back to a flare, the ally comes with you.
+- **Lights flares** — either twin lights a flare it passes; the respawn point only ever moves forward.
+- The HUD shows `· SHAY ALLY AI` next to the twin in control, and the win screen shows the ally's share of the kills, e.g. `SLAIN 11 (10 BY ALLY)`.
+
+## Physics
+
+- **Frame-rate independent** — the simulation runs in equal substeps of at most 1/120 s, so jump arcs, dash distance and collisions match at 30–240 Hz, and a slow frame no longer drops the game into slow motion. Hit-stop scales the step, not the clock.
+- **Platformer arc** — rising keeps the original gravity; falling is 1.5× stronger with a brief float across the apex.
+- **Variable jump height** — let go during the rise for a short hop. A buffered tap that was already released still gets the full jump.
+- **Dash-jump** — jump pressed mid-dash fires the moment the dash ends. A dash with no direction held goes the way the twin is facing.
+- **Moving platforms carry momentum** — jumping or walking off a mover keeps its velocity, so a straight-up hop lands back on it.
+- **Crowd spacing** — the horde spreads around its target instead of merging into one body, and never respawns on top of a twin.
+- **Gamepad stick** — rescaled radial dead zone: gentle diagonals move, and near-axis input keeps its angle.
+
 ## Verification
 
+```bash
+cd tests && npm install && npm test
+```
+
+`tests/physics.test.js` runs the real game script headlessly (real Three.js r128, stubbed DOM/WebGL/2D canvas) and drives it with real key events and a stubbed gamepad. Its 39 checks cover frame-rate independence (30–240 fps, no slow motion at 20 fps), short hop / buffered jump / dash-jump, neutral dash direction, moving-platform hops, jump and double-jump reach, idle-twin recovery after a void fall, one-heart floater contact, the victory screen, slashed zombies, horde spacing and respawns, the HUD after a restart, the stick dead zone, **combat** (slash kill + combo, tag-in keeps the combo, bond burst, parrying a spit projectile, hearts and downs, brute wind-up parry), the **ally AI** (follows along all 17 course legs with and without live hazards, fights the start zone and the horde, re-forms after a fall, switches off with C, survives a body swap, keeps up with a scripted player running the whole course, lights flares without moving the respawn point backwards, shows its share of the kills on the win screen, never passes its catch-up speed to you on a swap) and long random-input soaks at steady and jittery frame rates. `node physics.test.js --compare old.html` prints an older build's results alongside.
+
+Plus:
+
 - `node --check` on the extracted game script.
-- Headless Chromium (Playwright, real Three.js) runs: zero page errors across title → play → slash/tag/burst → hit → void fall → parry → random-input soak → evac win → restart, with `window.NT.debug` assertions on score, combo, hearts, bond and enemy state.
+- Headless Chromium (Playwright, real Three.js) runs: zero page errors across title → play → slash/tag/burst → hit → void fall → parry → random-input soak → evac win → restart, with `window.NT.debug` assertions on score, combo, hearts, bond, ally state and enemy state.
