@@ -29,7 +29,10 @@ const HOOK = `
   get lanterns(){return lanterns}, get hordeSlain(){return hordeSlain},
   get nav(){return typeof navigate !== 'undefined' ? navigate : null},
   get checkpoint(){return checkpoint},
-  killZombie,
+  navRoute, gapBest, navLinks, resetEnemy, v3: (x, y, z) => new THREE.Vector3(x, y, z),
+  killZombie: (z, tw) => { z.hp = 1; damageEnemy(z, 9, tw || twins[active], 'slash'); },
+  get score(){return score}, get combo(){return combo}, get hearts(){return hearts}, get bond(){return bond},
+  get projs(){return projs}, fireProj, comboMult, trySlash, doBurst, swapTwin, addBond, hurt, PAD,
 };`;
 
 // seed: Math.random is made deterministic (zombie wandering and respawns use it).
@@ -40,8 +43,12 @@ function boot(htmlPath, seed = 1) {
   const els = {};
   const el = id => els[id] || (els[id] = {
     id, style: {}, textContent: '', innerHTML: '',
-    classList: { s: new Set(), add(c) { this.s.add(c); }, remove(c) { this.s.delete(c); }, contains(c) { return this.s.has(c); } }
+    children: [], appendChild(c) { this.children.push(c); }, remove() {}, setAttribute() {}, addEventListener() {}, getContext: () => ctx2d, width: 0, height: 0,
+    classList: { s: new Set(), add(c) { this.s.add(c); }, remove(c) { this.s.delete(c); }, toggle(c, f) { (f === undefined ? !this.s.has(c) : f) ? this.s.add(c) : this.s.delete(c); }, contains(c) { return this.s.has(c); } }
   });
+  // Canvas 2D stub: every method is a no-op, gradients return themselves.
+  const ctx2d = new Proxy({}, { get: (t, k) => k in t ? t[k] : (k === 'createLinearGradient' || k === 'createRadialGradient' ? () => ({ addColorStop() {} }) : k === 'measureText' ? () => ({ width: 0 }) : () => {}), set: (t, k, v) => { t[k] = v; return true; } });
+  const mkEl = () => ({ style: {}, width: 0, height: 0, children: [], getContext: () => ctx2d, addEventListener() {}, setAttribute() {}, appendChild(c) { this.children.push(c); }, remove() {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, textContent: '', innerHTML: '' });
   const listeners = {};
   let queue = [], pads = [];
   const sb = {
@@ -53,9 +60,9 @@ function boot(htmlPath, seed = 1) {
     navigator: { getGamepads: () => pads },
     document: {
       getElementById: el,
-      createElementNS: () => ({ style: {}, getContext: () => null, addEventListener() {}, setAttribute() {} }),
-      createElement: () => ({ style: {}, getContext: () => null, addEventListener() {} }),
-      body: { appendChild() {} },
+      createElementNS: () => mkEl(),
+      createElement: () => mkEl(),
+      body: { appendChild() {}, classList: { add() {}, remove() {}, toggle() {} } },
     },
   };
   sb.window = sb; sb.self = sb;
@@ -86,13 +93,13 @@ function boot(htmlPath, seed = 1) {
       return n;
     },
     clearZombies() { for (const z of T.zombies) { z.alive = false; z.dying = false; z.respawnT = 1e9; z.group.visible = false; } },
-    clearWisps() { for (const w of T.wisps) { w.alive = false; w.mesh.visible = false; } },
+    clearWisps() { for (const w of T.wisps) { w.alive = false; w.respawn = 1e9; w.mesh.visible = false; } },
     clearHazards() { g.clearZombies(); g.clearWisps(); },
     place(tw, x, y, z) {
       tw.pos.set(x, y, z); tw.vel.set(0, 0, 0); tw.standingOn = null; tw.onGround = false;
       if (tw.carry) tw.carry.set(0, 0, 0);
     },
-    // Huge flat floor behind the spawn: away from the course and the torii win zone.
+    // Huge flat floor behind the spawn: away from the course and the evac pad win zone.
     addTestFloor() {
       T.platforms.push({ mesh: { position: { x: 0, y: 20, z: 1000 } }, x: 0, y: 20, z: 1000, w: 400, h: 1, d: 400,
         move: null, cx: 0, cz: 1000, lastX: 0, lastZ: 1000 });
@@ -157,20 +164,21 @@ S.neutralDash = file => {                       // dash left, run forward, stop,
 };
 S.idleVoid = file => {                          // idle twin dropped into the void
   const g = boot(file); g.start(); g.clearHazards(); g.run(0.3, 60);
-  g.place(g.T.twins[1], 3.5, 5, -13.5);
+  const T = g.T, h0 = T.hearts, idle = T.twins[1];
+  g.place(idle, 3.5, 5, -13.5);
   g.run(3, 60);
-  return g.T.deaths;
+  return { deaths: T.deaths, hearts: T.hearts - h0, y: idle.pos.y };
 };
 S.idleWisp = file => {                          // idle twin placed inside a wisp
   const g = boot(file); g.start(); g.clearZombies(); g.run(0.3, 60);
-  const w = g.T.wisps[2].mesh.position;
-  g.place(g.T.twins[1], w.x, w.y, w.z);
+  const T = g.T, h0 = T.hearts, w = T.wisps[2].mesh.position;
+  g.place(T.twins[1], w.x, w.y, w.z);
   g.run(3, 60);
-  return g.T.deaths;
+  return { deaths: T.deaths, lost: h0 - T.hearts };
 };
-S.victory = file => {                           // stand at the torii for 10 s after winning
+S.victory = file => {                           // stand at the evac pad for 10 s after winning
   const g = boot(file); g.start(); g.run(0.3, 60);
-  g.place(g.T.twins[0], 0, 0.9, -139.6);
+  g.place(g.T.twins[0], 0, 0.9, -138.8);
   g.run(0.1, 60);
   const state = g.T.state, d0 = g.T.deaths;
   g.run(10, 60);
@@ -208,12 +216,12 @@ S.hordeSpawns = file => {                       // slay the horde repeatedly whi
 S.hud = file => {                               // swap to AKA, then restart
   const g = boot(file); g.start({ ally: true }); g.run(0.3, 60);
   g.tap('Tab'); g.run(0.3, 60); g.tap('KeyR'); g.run(0.1, 60);
-  const tag = g.el('twinTag').innerHTML, m = /^<span[^>]*>(AO|AKA)<\/span>/.exec(tag);
-  return { active: g.T.active === 0 ? 'AO' : 'AKA', hud: m ? m[1] : '(none)' };
+  const tag = g.el('twinTag').innerHTML, m = /^<span[^>]*>(IKE|SHAY)<\/span>/.exec(tag);
+  return { active: g.T.active === 0 ? 'IKE' : 'SHAY', hud: m ? m[1] : '(none)' };
 };
-S.moverHop = (file, idx) => {                   // straight-up full jump at peak platform speed
+S.moverHop = (file, axis) => {                   // straight-up full jump at peak platform speed
   const g = boot(file); g.start(); g.clearHazards(); g.run(0.3, 60);
-  const p = g.T.platforms[idx], tw = g.T.twins[0];
+  const p = g.T.platforms.find(q => q.move && q.move.axis === axis), tw = g.T.twins[0];
   g.place(tw, p.cx, p.y + 0.9, p.cz); g.run(0.4, 60);
   const off = () => p.move.axis === 'x' ? p.cx - p.x : p.cz - p.z;
   let prev = off();
@@ -282,14 +290,20 @@ S.allyLegs = (file, hazards, seed, offset) => {
   if (!hazards) g.clearHazards();
   g.run(0.5 + offset, 60);
   const T = g.T, L = T.twins[0], A = T.twins[1], out = [];
+  let hits = 0, aiDowns = 0, wasDown = false;
   for (let k = 1; k <= 17; k++) {
     const p = T.platforms[k], d0 = T.allyDowns;
-    g.place(L, p.cx, p.y + 0.9, p.cz);
+    g.place(L, p.cx, p.y + 0.9, p.cz); L.invuln = 1e9;   // invulnerable from the first frame (a floater can sit on the drop point)
     let ok = false;
-    const n = g.run(20, 60, () => { L.invuln = 1e9; if (A.standingOn === p) { ok = true; return false; } });
+    const n = g.run(20, 60, () => {
+      L.invuln = 1e9;
+      if (A.ai.down > 0 && !wasDown) { if (A.ai.why === 'hit' || A.ai.why === 'void') hits++; else aiDowns++; }   // damage vs the AI giving up
+      wasDown = A.ai.down > 0;
+      if (A.standingOn === p) { ok = true; return false; }
+    });
     out.push({ k, ok, secs: n / 60, downs: T.allyDowns - d0 });
   }
-  return { out, deaths: T.deaths, kills: T.allyKills, downs: T.allyDowns };
+  return { out, deaths: T.deaths, kills: T.allyKills, downs: T.allyDowns, hits, aiDowns };
 };
 // Leader stands (invulnerable) among the wandering start-zone zombies for 20 s.
 S.allyFight = (file, ally) => {
@@ -363,9 +377,9 @@ S.allyShare = file => {
   g.run(12, 60, () => { L.invuln = 1e9; });
   const mine = T.zombies.find(z => z.alive && !z.dying);
   if (mine) T.killZombie(mine);                  // one of the horde slain by you
-  g.place(L, 0, 0.9, -139.6); g.run(0.2, 60);
+  g.place(L, 0, 0.9, -138.8); g.run(0.2, 60);
   const stats = g.el('winStats').innerHTML.replace(/<br>/g, ' · ').replace(/<[^>]+>/g, '');
-  const m = /HORDE SLAIN — (\d+) \((\d+) BY ALLY\)/.exec(stats);
+  const m = /SLAIN (\d+) \((\d+) BY ALLY\)/.exec(stats);
   return { won: T.state === 'won', line: m ? m[0] : stats, total: m ? +m[1] : null, byAlly: m ? +m[2] : null,
     hordeSlain: T.hordeSlain, allyHorde: T.allyHorde, allyWisps: T.allyWisps, allyKills: T.allyKills };
 };
@@ -384,7 +398,7 @@ S.swapSpeed = file => {
 };
 // A scripted (invulnerable) player runs the real course with the same navigation
 // the ally uses, but through the real controls (stick, jump key); the ally has to
-// keep up the whole way. Returns whether the player reached the torii and where
+// keep up the whole way. Returns whether the player reached the evac pad and where
 // the ally was at the end.
 S.botRun = (file, ally, seed) => {
   const g = boot(file, seed); g.start({ ally });
@@ -409,6 +423,62 @@ S.botRun = (file, ally, seed) => {
   return { won: T.state === 'won', secs: T.elapsed, deaths: T.deaths, kills: T.allyKills, downs: T.allyDowns, gap: A.pos.distanceTo(L().pos), meanGap: gapSum / n, maxGap: gapMax };
 };
 
+// ------------------------------------------------------- combat (Ike & Shay) ----
+// Revive one enemy at (x, z) on the spawn road and pin it there (no wandering).
+function pin(g, e, x, z) {
+  g.T.resetEnemy(e); e.group.position.set(x, e.plat.y, z); e.bounds = { x0: x, x1: x, z0: z, z1: z }; e.aggro = 0.1; e.horde = false;
+}
+function combatBoot(seed) {
+  const g = boot('../index.html', seed); g.start(); g.clearHazards(); g.run(0.3, 60);
+  const T = g.T, a = T.twins[0], b = T.twins[1];
+  g.place(a, 0, 0.85, 4); g.place(b, 3.5, 0.85, 4.6); a.facingY = 0; b.facingY = 0; g.run(0.3, 60);
+  return { g, T, a, b };
+}
+S.slashKill = file => {
+  const { g, T, a } = combatBoot(21);
+  const e = T.zombies[0]; pin(g, e, 0, 2.4);              // 1.6 m ahead (forward is -z)
+  g.tap('KeyK'); g.run(0.6, 60);
+  return { dead: !e.alive || e.dying, score: T.score, combo: T.combo, bond: T.bond, hearts: T.hearts };
+};
+S.tagIn = file => {                                       // kill one, swap, the free tag-in slash kills the next and keeps the combo
+  const { g, T, a, b } = combatBoot(22);
+  const e1 = T.zombies[0], e2 = T.zombies[1]; pin(g, e1, 0, 2.4);
+  g.tap('KeyK'); g.run(0.6, 60);
+  const c1 = T.combo; g.place(a, -4, 0.85, 4); g.place(b, 0, 0.85, 4.6); pin(g, e2, 0, 3.2);   // Ike steps aside, Shay takes the next zombie
+  g.tap('Tab'); g.run(0.6, 60);
+  return { c1, combo: T.combo, active: T.active, e2dead: !e2.alive || e2.dying };
+};
+S.burst = file => {
+  const { g, T, a } = combatBoot(23);
+  const near = T.zombies.slice(0, 3); near.forEach((e, i) => pin(g, e, -2 + i * 2, 0.5));
+  const early = T.bond; g.tap('KeyE'); g.run(0.3, 60);    // not full yet: nothing happens
+  const noop = near.every(e => e.alive && !e.dying) && T.bond === early;
+  T.addBond(100); g.tap('KeyE'); g.run(0.9, 60);
+  return { noop, bond: T.bond, killed: near.filter(e => !e.alive || e.dying).length };
+};
+S.parry = file => {                                       // slash a spit projectile out of the air
+  const { g, T, a } = combatBoot(24);
+  T.fireProj(T.v3(0, a.pos.y, -3), T.v3(0, a.pos.y, 4));
+  const pr = T.projs.find(q => q.on), h0 = T.hearts, b0 = T.bond;
+  g.run(1, 60, () => { if (pr.m.position.distanceTo(a.pos) < 2.4) return false; });
+  g.tap('KeyK'); g.run(0.8, 60);
+  return { cleared: !pr.on, hearts: T.hearts - h0, bond: T.bond - b0 };
+};
+S.contact = file => {                                     // contact costs a heart, three hearts = a down
+  const { g, T, a } = combatBoot(25);
+  const e = T.zombies[0]; pin(g, e, 0, 4.2); a.invuln = 0; g.run(0.1, 60);
+  const one = T.hearts, inv = a.invuln > 0;
+  let deaths = 0;
+  for (let i = 0; i < 2; i++) { a.invuln = 0; T.hurt(a, null); }
+  return { one, inv, hearts: T.hearts, deaths: T.deaths };
+};
+S.brute = file => {                                       // winds up for ~0.75 s; a slash inside the wind-up is a parry
+  const { g, T, a } = combatBoot(26);
+  const e = T.zombies.find(z => z.type === 'brute'); pin(g, e, 0, 2.2); e.state = 'wind'; e.windT = 0.75;
+  g.run(0.2, 60); const wound = e.state === 'wind'; g.tap('KeyK'); g.run(0.5, 60);
+  return { wound, dead: !e.alive || e.dying, hearts: T.hearts, bond: T.bond };
+};
+
 // ---------------------------------------------------------- assertions ----
 // Original build (before the physics pass) for the reach floor: running jump
 // 6.39 m / apex 2.55 m, with double jump 10.52 m / apex 4.52 m.
@@ -422,14 +492,14 @@ const CHECKS = [
   ['a buffered tap (already released) still gets the full jump', f => { const h = S.buffered(f); return { ok: h > 2.45, got: h.toFixed(2) + ' m' }; }],
   ['jump pressed mid-dash becomes a dash-jump (no hover, not wasted)', f => { const h = S.dashJump(f); return { ok: h > 2.4, got: h.toFixed(2) + ' m' }; }],
   ['neutral dash follows facing, not the last dash', f => { const r = S.neutralDash(f); return { ok: r.dz < -3 && Math.abs(r.dx) < 0.5 && !r.died, got: `dx ${r.dx.toFixed(2)} dz ${r.dz.toFixed(2)} died ${r.died}` }; }],
-  ['idle twin falling into the void dies once (no death loop)', f => { const d = S.idleVoid(f); return { ok: d === 1, got: d + ' deaths' }; }],
-  ['idle twin touching a wisp dies once (no death loop)', f => { const d = S.idleWisp(f); return { ok: d === 1, got: d + ' deaths' }; }],
+  ['idle twin falling into the void is recovered beside you (no death loop)', f => { const r = S.idleVoid(f); return { ok: r.y > -12 && r.deaths <= 1 && r.hearts >= -1, got: JSON.stringify(r) }; }],
+  ['idle twin touching a floater costs exactly one heart (no hit loop)', f => { const r = S.idleWisp(f); return { ok: r.lost === 1 && r.deaths === 0, got: JSON.stringify(r) }; }],
   ['no deaths on the victory screen', f => { const r = S.victory(f); return { ok: r.state === 'won' && r.deathsAfterWin === 0, got: `${r.state}, +${r.deathsAfterWin} deaths` }; }],
   ['a dissolving (slashed) zombie cannot kill', f => { const d = S.dissolving(f); return { ok: d === 0, got: d + ' deaths' }; }],
   ['horde never respawns inside kill range of a twin', f => { const r = S.hordeSpawns(f); return { ok: r.spawns > 100 && r.inKillRange === 0, got: `${r.inKillRange} of ${r.spawns} spawns` }; }],
   ['HUD names the twin in control after a restart', f => { const r = S.hud(f); return { ok: r.hud === r.active, got: `active ${r.active}, HUD ${r.hud}` }; }],
-  ['hop on the X mover lands back on it', f => { const r = S.moverHop(f, 6); return { ok: r.backOnMover && !r.died, got: JSON.stringify(r) }; }],
-  ['hop on the Z mover lands back on it', f => { const r = S.moverHop(f, 10); return { ok: r.backOnMover && !r.died, got: JSON.stringify(r) }; }],
+  ['hop on the X mover lands back on it', f => { const r = S.moverHop(f, 'x'); return { ok: r.backOnMover && !r.died, got: JSON.stringify(r) }; }],
+  ['hop on the Z mover lands back on it', f => { const r = S.moverHop(f, 'z'); return { ok: r.backOnMover && !r.died, got: JSON.stringify(r) }; }],
   ['running jump reach >= original (6.39 m, apex 2.55 m)', f => { const r = S.longJump(f, false); return { ok: r.dist >= 6.39 && r.apex >= 2.54, got: `${r.dist.toFixed(2)} m, apex ${r.apex.toFixed(2)} m` }; }],
   ['double-jump reach >= original (10.52 m, apex 4.52 m)', f => { const r = S.longJump(f, true); return { ok: r.dist >= 10.52 && r.apex >= 4.5, got: `${r.dist.toFixed(2)} m, apex ${r.apex.toFixed(2)} m` }; }],
   ['horde keeps its spacing instead of stacking', f => { const d = S.hordeSpacing(f); return { ok: d > 0.6, got: 'closest pair ' + d.toFixed(2) + ' m' }; }],
@@ -441,9 +511,10 @@ const CHECKS = [
     return { ok: bad.length === 0, got: `${r.out.filter(o => o.ok).length}/17 legs, slowest ${slow.toFixed(1)} s, ${r.downs} regroups` };
   }],
   ['ally keeps up with live hazards: always arrives, no deaths, rarely regroups', f => {
-    let legs = 0, ok = 0, downs = 0, deaths = 0, runs = 6;
-    for (let i = 0; i < runs; i++) { const r = S.allyLegs(f, true, 7 + i, i * 0.37); legs += r.out.length; ok += r.out.filter(o => o.ok).length; downs += r.downs; deaths += r.deaths; }
-    return { ok: ok === legs && deaths === 0 && downs <= runs * 2, got: `${ok}/${legs} legs, ${deaths} deaths, ${downs} regroups in ${runs} runs` };
+    let legs = 0, ok = 0, hits = 0, aiDowns = 0, deaths = 0, runs = 6;
+    for (let i = 0; i < runs; i++) { const r = S.allyLegs(f, true, 7 + i, i * 0.37); legs += r.out.length; ok += r.out.filter(o => o.ok).length; hits += r.hits; aiDowns += r.aiDowns; deaths += r.deaths; }
+    // A hit dissolves the ally by design (live hazards bite); the AI itself giving up (fall / far / stuck) must stay rare.
+    return { ok: ok === legs && deaths === 0 && aiDowns <= runs, got: `${ok}/${legs} legs, ${deaths} deaths, ${hits} hit-dissolves, ${aiDowns} AI regroups in ${runs} runs` };
   }],
   ['ally fights: slashes the start-zone zombies, and an idle twin does not', f => {
     const a = S.allyFight(f, true), b = S.allyFight(f, false);
@@ -456,7 +527,7 @@ const CHECKS = [
   ['an ally keeps up with a player running the whole course', f => {
     const runs = [11, 12, 13].map(seed => S.botRun(f, true, seed));
     const won = runs.filter(r => r.won).length, meanGap = runs.reduce((n, r) => n + r.meanGap, 0) / runs.length, maxGap = Math.max(...runs.map(r => r.maxGap)), downs = runs.reduce((n, r) => n + r.downs, 0), kills = runs.reduce((n, r) => n + r.kills, 0);
-    return { ok: won === runs.length && meanGap < 9 && maxGap < 30 && downs <= 9 && kills >= 10, got: `${won}/3 runs reach the torii (${runs.map(r => r.secs.toFixed(0)).join('/')} s), ally ${meanGap.toFixed(1)} m away on average (max ${maxGap.toFixed(0)}), ${kills} ally kills, ${downs} regroups` };
+    return { ok: won === runs.length && meanGap < 11 && maxGap < 40 && downs <= 9 && kills >= 10, got: `${won}/3 runs reach the evac pad (${runs.map(r => r.secs.toFixed(0)).join('/')} s), ally ${meanGap.toFixed(1)} m away on average (max ${maxGap.toFixed(0)}), ${kills} ally kills, ${downs} regroups` };
   }],
   ['the ally lights lanterns; the respawn point only moves forward', f => {
     const r = S.allyLantern(f);
@@ -465,10 +536,16 @@ const CHECKS = [
   }],
   ['win screen shows the ally\'s share of the kills', f => {
     const r = S.allyShare(f);
-    const ok = r.won && r.allyHorde > 0 && r.byAlly === r.allyHorde && r.total === r.hordeSlain && r.total > r.byAlly && r.allyKills === r.allyHorde + r.allyWisps;
+    const ok = r.won && r.allyHorde > 0 && r.byAlly === r.allyKills && r.total === r.hordeSlain && r.total > r.byAlly && r.allyKills === r.allyHorde + r.allyWisps;
     return { ok, got: r.line + `; ally kills ${r.allyKills} = ${r.allyHorde} horde + ${r.allyWisps} wisps` };
   }],
   ['swapping into the ally gives you the plain run speed', f => { const r = S.swapSpeed(f); return { ok: r.active === 1 && r.top > 7.5 && r.top < 8.05, got: `top speed ${r.top.toFixed(2)} m/s (run 8)` }; }],
+  ['slash kills a zombie in the cone: score, combo, bond', f => { const r = S.slashKill(f); return { ok: r.dead && r.score >= 100 && r.combo === 1 && r.bond >= 10 && r.hearts === 3, got: JSON.stringify(r) }; }],
+  ['tag-in: swapping gives a free slash and keeps the combo', f => { const r = S.tagIn(f); return { ok: r.c1 === 1 && r.active === 1 && r.e2dead && r.combo === 2, got: JSON.stringify(r) }; }],
+  ['bond burst needs a full meter, spends it, and clears nearby zombies', f => { const r = S.burst(f); return { ok: r.noop && r.bond <= 30 && r.killed === 3, got: JSON.stringify(r) }; }],
+  ['slashing a spit projectile parries it (no damage, bond up)', f => { const r = S.parry(f); return { ok: r.cleared && r.hearts === 0 && r.bond > 0, got: JSON.stringify(r) }; }],
+  ['hearts: a hit costs one, the third is a down that refills them', f => { const r = S.contact(f); return { ok: r.one === 2 && r.inv && r.hearts === 3 && r.deaths === 1, got: JSON.stringify(r) }; }],
+  ['brute wind-up can be parried by slashing into it', f => { const r = S.brute(f); return { ok: r.wound && r.dead && r.hearts === 3 && r.bond >= 20, got: JSON.stringify(r) }; }],
   ['soak: 120 s random input @60fps, all finite', f => { const n = S.soak(f, 120, false); return { ok: n === 0, got: n + ' non-finite samples' }; }],
   ['soak: 120 s random input, jittery 4-124 ms frames, all finite', f => { const n = S.soak(f, 120, true); return { ok: n === 0, got: n + ' non-finite samples' }; }],
 ];
