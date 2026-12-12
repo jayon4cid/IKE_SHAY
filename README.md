@@ -22,7 +22,8 @@ npx serve .
 | TAB or Q | Swap twin — **tag-in** gives a free slash and keeps your combo |
 | **E** (or K + TAB) | **Palindrome burst** when the BOND meter is full |
 | **C** | **Ally AI** on / off — the twin you aren't controlling follows you and fights |
-| N (title) | Toggle Nightmare mode |
+| N / G (title) | Nightmare mode (1 heart, faster horde) / **Easy assist** (5 hearts, slower horde) |
+| M / V | Mute sound / **Calm FX** (less shake, flash and camera drift) |
 | R | Restart |
 | Gamepad | Stick/D-pad move · A jump · X slash · B/RB dash · Y/LB swap · RT burst · R3 ally on/off · Start |
 
@@ -35,10 +36,15 @@ npx serve .
 - **Tag-in**: swapping mid-combo makes the other twin strike instantly. Alternate Ike's wide arc (range) and Shay's two fast cuts (speed) to keep chains alive.
 - **BOND meter**: fills from kills, parries, supplies, and by standing back-to-back with your twin. At 100 press E for the **Palindrome** — both twins spin, a shockwave shreds everything nearby and you are briefly invulnerable.
 - **Parry**: slash a spitter's projectile or time a slash into a brute's wind-up. Parries refund your dash, fill BOND, and brutes take double damage.
-- **Enemies**: walkers (slow), runners (fast, fragile), brutes (2 hits, telegraphed ground slam), floaters (touch = hurt), spitter floaters (telegraphed projectile).
+- **Enemies**: walkers (slow), runners (fast, fragile), brutes (2 hits, telegraphed ground slam), floaters (touch = hurt), spitter floaters (telegraphed projectile), **screamers** (keep their distance; a shriek sends every zombie nearby after you — kill them first) and the boss **Patient Zero** guarding the evac pad (10 HP, big slam you can parry, enrages at half health and calls the horde back).
 - **Ranks**: S–D from score, supplies, max combo, time, and damage taken. Best score is saved locally. **Nightmare mode** is 1 heart, faster horde.
 
 The night falls as you advance and collect supplies: afternoon haze → red dusk → midnight, driving the sky, fog, lights, burning skyline and window lights.
+
+## Polish
+
+- **Feel**: kill sounds climb in pitch with your combo, slashes pressed just before recovery ends are buffered, camera leans into your movement and pulls in during the Palindrome, gamepad rumble on hits/parries/burst, ground blood splats, a low-health vignette with heartbeat, an ambient wind bed.
+- **Onboarding**: prompts appear when they matter (slash, tag-in, bond ready, parry) and stop once you've done each once (saved locally). Easy assist, Calm FX and mute are saved too.
 
 ## Design notes
 
@@ -76,7 +82,7 @@ The twin you aren't controlling follows you across the course and fights. It is 
 cd tests && npm install && npm test
 ```
 
-`tests/physics.test.js` runs the real game script headlessly (real Three.js r128, stubbed DOM/WebGL/2D canvas) and drives it with real key events and a stubbed gamepad. Its 39 checks cover frame-rate independence (30–240 fps, no slow motion at 20 fps), short hop / buffered jump / dash-jump, neutral dash direction, moving-platform hops, jump and double-jump reach, idle-twin recovery after a void fall, one-heart floater contact, the victory screen, slashed zombies, horde spacing and respawns, the HUD after a restart, the stick dead zone, **combat** (slash kill + combo, tag-in keeps the combo, bond burst, parrying a spit projectile, hearts and downs, brute wind-up parry), the **ally AI** (follows along all 17 course legs with and without live hazards, fights the start zone and the horde, re-forms after a fall, switches off with C, survives a body swap, keeps up with a scripted player running the whole course, lights flares without moving the respawn point backwards, shows its share of the kills on the win screen, never passes its catch-up speed to you on a swap) and long random-input soaks at steady and jittery frame rates. `node physics.test.js --compare old.html` prints an older build's results alongside.
+`tests/physics.test.js` runs the real game script headlessly (real Three.js r128, stubbed DOM/WebGL/2D canvas) and drives it with real key events and a stubbed gamepad. Its 45 checks cover frame-rate independence (30–240 fps, no slow motion at 20 fps), short hop / buffered jump / dash-jump, neutral dash direction, moving-platform hops, jump and double-jump reach, idle-twin recovery after a void fall, one-heart floater contact, the victory screen, slashed zombies, horde spacing and respawns, the HUD after a restart, the stick dead zone, **combat** (slash kill + combo, tag-in keeps the combo, bond burst, parrying a spit projectile, hearts and downs, brute wind-up parry, screamer shriek, boss enrage/summon/death, easy assist, mute/calm toggles, one-shot tutorial prompts, slash buffering), the **ally AI** (follows along all 17 course legs with and without live hazards, fights the start zone and the horde, re-forms after a fall, switches off with C, survives a body swap, keeps up with a scripted player running the whole course, lights flares without moving the respawn point backwards, shows its share of the kills on the win screen, never passes its catch-up speed to you on a swap) and long random-input soaks at steady and jittery frame rates. `node physics.test.js --compare old.html` prints an older build's results alongside.
 
 Plus:
 

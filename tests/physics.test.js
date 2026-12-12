@@ -29,6 +29,7 @@ const HOOK = `
   get lanterns(){return lanterns}, get hordeSlain(){return hordeSlain},
   get nav(){return typeof navigate !== 'undefined' ? navigate : null},
   get checkpoint(){return checkpoint},
+  get optEasy(){return optEasy}, get optMute(){return optMute}, get optCalm(){return optCalm}, get tutDone(){return tutDone}, get enemies(){return enemies}, damageEnemy, bossSummon,
   navRoute, gapBest, navLinks, resetEnemy, v3: (x, y, z) => new THREE.Vector3(x, y, z),
   killZombie: (z, tw) => { z.hp = 1; damageEnemy(z, 9, tw || twins[active], 'slash'); },
   get score(){return score}, get combo(){return combo}, get hearts(){return hearts}, get bond(){return bond},
@@ -479,6 +480,35 @@ S.brute = file => {                                       // winds up for ~0.75 
   return { wound, dead: !e.alive || e.dying, hearts: T.hearts, bond: T.bond };
 };
 
+// ------------------------------------------------------- polish pass checks ----
+S.screamer = file => {                                     // a shriek alerts the neighbours
+  const { g, T, a } = combatBoot(31);
+  const sc = T.zombies.find(z => z.type === 'screamer'), other = T.zombies[0];
+  g.place(T.twins[1], -4, 0.85, 6);
+  pin(g, sc, 0, -3.2); sc.aggro = 8; sc.plat = T.platforms[0]; pin(g, other, 3, -1); sc.atkCd = 0; sc.state = 'walk';
+  let alerted = false; g.run(3, 60, () => { a.invuln = 1e9; if (other.alertT > 0) { alerted = true; return false; } });
+  return { alerted, hearts: T.hearts };
+};
+S.boss = file => {
+  const { g, T, a } = combatBoot(32);
+  const e = T.zombies.find(z => z.type === 'boss'); const hp0 = e.T.hp;
+  pin(g, e, 0, -2); e.plat = T.platforms[0]; e.aggro = 0.1;
+  let hits = 0; while (e.hp > hp0 / 2 + 1) { T.damageEnemy(e, 1, a, 'slash'); e.stun = 0; hits++; }
+  const before = e.enraged; T.damageEnemy(e, 1, a, 'slash');   // crosses half: enrage
+  const enraged = e.enraged, hpMid = e.hp;
+  const horde = T.zombies.filter(z => z.horde); const alive0 = horde.filter(z => z.alive).length;
+  T.damageEnemy(e, 99, a, 'burst'); g.run(4, 60, () => { a.invuln = 1e9; });
+  return { hp0, before, enraged, hpMid, hordeWoken: horde.filter(z => z.respawnT < 1e8 || z.alive).length - alive0, dead: !e.alive, stays: e.respawnT > 1e8 };
+};
+S.easyMode = file => { const g = boot(file); g.tap('KeyG'); g.tap('Enter'); return { hearts: g.T.hearts, easy: g.T.optEasy, max: g.T.hearts }; };
+S.mute = file => { const g = boot(file); g.tap('KeyM'); const on = g.T.optMute; g.tap('KeyV'); const calm = g.T.optCalm; g.tap('KeyM'); return { on, calm, off: !g.T.optMute }; };
+S.tutorial = file => { const { g, T, a } = combatBoot(33); const before = !!T.tutDone.slash; g.tap('KeyK'); g.run(0.3, 60); return { before, after: !!T.tutDone.slash }; };
+S.slashBuffer = file => {                                   // a press just before the swing is ready still fires
+  const { g, T, a } = combatBoot(34);
+  g.tap('KeyK'); const id1 = a.cutId; g.run(0.3, 60); g.tap('KeyK'); g.run(0.5, 60);
+  return { fired: a.cutId > id1 };
+};
+
 // ---------------------------------------------------------- assertions ----
 // Original build (before the physics pass) for the reach floor: running jump
 // 6.39 m / apex 2.55 m, with double jump 10.52 m / apex 4.52 m.
@@ -546,6 +576,12 @@ const CHECKS = [
   ['slashing a spit projectile parries it (no damage, bond up)', f => { const r = S.parry(f); return { ok: r.cleared && r.hearts === 0 && r.bond > 0, got: JSON.stringify(r) }; }],
   ['hearts: a hit costs one, the third is a down that refills them', f => { const r = S.contact(f); return { ok: r.one === 2 && r.inv && r.hearts === 3 && r.deaths === 1, got: JSON.stringify(r) }; }],
   ['brute wind-up can be parried by slashing into it', f => { const r = S.brute(f); return { ok: r.wound && r.dead && r.hearts === 3 && r.bond >= 20, got: JSON.stringify(r) }; }],
+  ['screamer shriek alerts nearby zombies', f => { const r = S.screamer(f); return { ok: r.alerted, got: JSON.stringify(r) }; }],
+  ['boss enrages at half health, summons the horde, dies for good', f => { const r = S.boss(f); return { ok: !r.before && r.enraged && r.hpMid <= r.hp0 / 2 && r.hordeWoken >= 1 && r.dead && r.stays, got: JSON.stringify(r) }; }],
+  ['easy assist gives five hearts', f => { const r = S.easyMode(f); return { ok: r.easy && r.hearts === 5, got: JSON.stringify(r) }; }],
+  ['M mutes and V toggles calm fx', f => { const r = S.mute(f); return { ok: r.on && r.calm && r.off, got: JSON.stringify(r) }; }],
+  ['tutorial prompt is one-shot per action (slash)', f => { const r = S.tutorial(f); return { ok: !r.before && r.after, got: JSON.stringify(r) }; }],
+  ['a slash pressed just before recovery ends is buffered', f => { const r = S.slashBuffer(f); return { ok: r.fired, got: JSON.stringify(r) }; }],
   ['soak: 120 s random input @60fps, all finite', f => { const n = S.soak(f, 120, false); return { ok: n === 0, got: n + ' non-finite samples' }; }],
   ['soak: 120 s random input, jittery 4-124 ms frames, all finite', f => { const n = S.soak(f, 120, true); return { ok: n === 0, got: n + ' non-finite samples' }; }],
 ];
